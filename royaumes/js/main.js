@@ -91,7 +91,7 @@
       const tm = d.querySelector('.tm'); tm.value = String(s.team); tm.onchange = () => { s.team = +tm.value; lobbyChanged(); };
       const x = d.querySelector('.x');
       if (x) x.onclick = () => {
-        if (s.kind === 'human' && A.host) { const info = [...A.host.conns.values()].find(c => c.cid === s.cid); if (info) A.host.kick(info); }
+        if (s.kind === 'human' && A.host) { const info = [...A.host.conns.values()].find(c => c.cid === s.cid); if (info) A.host.kickOut(info); }
         A.slots.splice(i, 1); reindexConns(); lobbyChanged();
       };
       box.appendChild(d);
@@ -105,7 +105,19 @@
   function lobbyChanged() {
     renderSlots();
     settingsToForm();
-    if (A.host) broadcastLobby();
+    if (A.host) { broadcastLobby(); saveLobby(); }
+  }
+  // Le salon de l'hôte survit à un rechargement de la page (téléphone qui ferme l'onglet
+  // pendant qu'on partage le lien) : même code, mêmes réglages, les amis reviennent seuls.
+  const LOBBY_KEY = 'roy.hostLobby';
+  function saveLobby() {
+    if (A.mode !== 'host' || !A.host || !A.code || A.game) return;
+    try { sessionStorage.setItem(LOBBY_KEY, JSON.stringify({ code: A.code, token: A.host.token, settings: A.settings, me: { color: A.slots[0].color, team: A.slots[0].team }, ai: A.slots.filter(x => x.kind === 'ai').map(x => ({ level: x.level, color: x.color, team: x.team })), t: Date.now() })); } catch (e) { /* rien */ }
+  }
+  function clearLobby() { try { sessionStorage.removeItem(LOBBY_KEY); } catch (e) { /* rien */ } }
+  function savedLobby() {
+    try { const v = JSON.parse(sessionStorage.getItem(LOBBY_KEY) || 'null'); if (v && v.code && Date.now() - v.t < 30 * 60000) return v; } catch (e) { /* rien */ }
+    clearLobby(); return null;
   }
   function lobbyMsg(slot) {
     return {
@@ -140,48 +152,70 @@
     A.slots = [{ kind: 'human', name: myName(), color: 0, team: 0, cid, online: true }, { kind: 'ai', level: 'normal', name: 'IA', color: 1, team: 0 }];
     $('setup-title').textContent = 'Partie contre l’ordinateur';
     $('share-card').classList.add('hidden');
+    $('setup-chat').classList.add('hidden');
     $('setup-err').textContent = '';
     lobbyChanged();
     show('scr-setup');
   };
 
   // ---------- Hôte ----------
-  $('b-host').onclick = async () => {
-    R.sfx.unlock();
+  $('b-host').onclick = () => { R.sfx.unlock(); hostLobby(null); };
+  function hostStatus(up) {
+    const el = $('host-status');
+    if (up) {
+      el.innerHTML = '✅ Prêt. Envoyez le lien : vos amis arrivent ici directement. Vous pouvez aller dans WhatsApp, la partie vous attend. <button class="btn small" id="b-host-mic">🎤 Micro</button>';
+      $('b-host-mic').onclick = () => toggleMic($('b-host-mic'));
+      updMicBtns(A.host ? A.host.voice.on : false);
+    } else el.innerHTML = '⏳ Reconnexion au serveur… Le code reste le même, vos amis seront reconnectés automatiquement.';
+  }
+  async function hostLobby(saved) {
     if (!window.Peer) { alert('Module réseau indisponible.'); return; }
+    if (A.host) { A.host.close(); A.host = null; }
     A.mode = 'host';
-    A.settings = defaults();
-    A.slots = [{ kind: 'human', name: myName(), color: 0, team: 0, cid, online: true }];
+    A.settings = Object.assign(defaults(), saved ? saved.settings : {});
+    A.slots = [{ kind: 'human', name: myName(), color: saved ? saved.me.color : 0, team: saved ? saved.me.team : 0, cid, online: true }];
+    if (saved) for (const x of saved.ai || []) A.slots.push({ kind: 'ai', level: x.level, name: 'IA', color: x.color, team: x.team });
+    A.chat = []; renderChat();
+    A.link = ''; A.code = '';
     $('setup-title').textContent = 'Partie en ligne';
     $('share-card').classList.remove('hidden');
-    $('share-code').textContent = '…';
+    $('setup-chat').classList.remove('hidden');
+    $('share-code').textContent = saved ? saved.code : '…';
     $('share-link').textContent = '';
-    $('host-status').textContent = 'Connexion au serveur de mise en relation…';
+    $('share-btns').classList.add('off');
+    $('host-status').textContent = saved ? 'Reprise de votre salon…' : 'Connexion au serveur de mise en relation…';
     $('setup-err').textContent = '';
     lobbyChanged();
     show('scr-setup');
     const host = new R.Host({
       message: onHostMsg, leave: onHostLeave,
-      error: err => { $('host-status').textContent = 'Erreur réseau : ' + (err.type || err.message); },
+      status: up => { if (A.host === host && A.code) hostStatus(up); else if (A.host === host && !up) $('host-status').textContent = 'Reprise de votre salon : le serveur libère l’ancien code (jusqu’à une minute)…'; },
+      error: err => console.warn('réseau', err && err.type),
       mic: () => {}
     });
     A.host = host;
     try {
-      const code = await host.start();
+      const code = await host.start(saved);
       if (A.host !== host) { host.close(); return; }
       const link = location.origin + location.pathname + location.search + '#rejoindre=' + code;
       A.link = link; A.code = code;
       $('share-code').textContent = code;
       $('share-link').textContent = link;
-      $('host-status').innerHTML = '✅ Prêt. Envoyez le lien à vos amis : ils arrivent ici automatiquement. <button class="btn small" id="b-host-mic">🎤 Micro</button>';
-      $('b-host-mic').onclick = () => toggleMic($('b-host-mic'));
+      $('share-btns').classList.remove('off');
+      $('b-wa').href = 'https://wa.me/?text=' + encodeURIComponent(inviteText() + ' ' + link);
+      hostStatus(true);
+      saveLobby();
+      if (saved && saved.code !== code) addSys('L’ancien code n’était plus disponible : nouveau code ' + code + '. Renvoyez le lien.');
     } catch (err) {
-      $('host-status').innerHTML = '<span class="err">Impossible de créer la partie en ligne (' + esc(err.type || err.message || err) + '). Vérifiez votre connexion internet puis réessayez.</span>';
+      if (A.host !== host) return;
+      $('host-status').innerHTML = '<span class="err">Impossible de créer la partie en ligne (' + esc(err.type || err.message || err) + '). Vérifiez votre connexion internet.</span> <button class="btn small" id="b-host-retry">🔄 Réessayer</button>';
+      $('b-host-retry').onclick = () => hostLobby(savedLobby());
     }
-  };
+  }
+  function inviteText() { return 'Rejoins ma partie de Royaumes ! Code : ' + A.code; }
   $('b-share').onclick = async () => {
     if (!A.link) return;
-    const data = { title: 'Royaumes', text: 'Rejoins ma partie de Royaumes ! Code : ' + A.code, url: A.link };
+    const data = { title: 'Royaumes', text: inviteText(), url: A.link };
     if (navigator.share) { try { await navigator.share(data); return; } catch (e) { /* annulé */ } }
     copyLink();
   };
@@ -209,7 +243,7 @@
         for (const o of A.host.conns.values()) if (o !== info && o.slot === idx) { try { o.conn.close(); } catch (e) { /* rien */ } }
         info.slot = idx; A.slots[idx].online = true;
         A.host.send(info, fullMsg(idx));
-        if (A.ui) A.ui.toast(name + ' est de retour.', 'ok');
+        relaySys(name + ' est de retour.');
         broadcastPeers();
         return;
       }
@@ -221,7 +255,7 @@
       for (const o of A.host.conns.values()) if (o !== info && o.cid === info.cid) { o.slot = -1; try { o.conn.close(); } catch (e) { /* rien */ } }
       info.slot = idx;
       lobbyChanged();
-      R.sfx.play('msg');
+      relaySys(name + ' a rejoint le salon.');
       return;
     }
     if (info.slot < 0) return;
@@ -235,8 +269,8 @@
     if (info.slot < 0) return;
     const s = A.slots[info.slot];
     if (!s) return;
-    if (A.game) { s.online = false; s.mic = false; if (A.ui) A.ui.toast(s.name + ' s’est déconnecté (peut revenir avec le même lien).', 'warn'); broadcastPeers(); }
-    else { A.slots.splice(info.slot, 1); reindexConns(); lobbyChanged(); }
+    if (A.game) { s.online = false; s.mic = false; relaySys(s.name + ' s’est déconnecté (il peut revenir avec le même lien).'); broadcastPeers(); }
+    else { A.slots.splice(info.slot, 1); reindexConns(); lobbyChanged(); relaySys(s.name + ' a quitté le salon (il revient seul s’il a juste changé d’appli).'); }
   }
   function broadcastPeers() {
     if (!A.host) return;
@@ -247,12 +281,71 @@
   }
   function relayChat(slot, txt) {
     const s = A.slots[slot];
-    const msg = { t: 'chat', from: s ? s.name : '?', color: s ? s.color : 0, txt };
+    const msg = { t: 'chat', from: s ? s.name : '?', color: s ? s.color : 0, slot, txt };
     if (A.host) A.host.broadcast(msg, i => i.slot >= 0);
     showChat(msg);
   }
+  function relaySys(txt) {
+    const msg = { t: 'chat', sys: true, txt };
+    if (A.host) A.host.broadcast(msg, i => i.slot >= 0);
+    showChat(msg);
+  }
+  function addSys(txt) { showChat({ sys: true, txt }); }
+
+  // ---------- Discussion (salon et partie) ----------
+  A.chat = []; A.unread = 0;
+  const QUICK = {
+    lobby: ['👋 Salut !', '✅ Prêt', '⏳ Une minute', '▶️ On lance ?'],
+    game: ['⚔️ Attaque !', '🆘 À l’aide !', '🏃 J’arrive', '✋ Attends', '👍 Bien joué', '🤝 Bonne partie']
+  };
+  function mySlot() { return A.mode === 'host' ? 0 : A.running ? A.me : A.lobby ? A.lobby.you : -1; }
   function showChat(m) {
-    if (A.ui) { A.ui.toast(m.from + ' : ' + m.txt, 'chat'); R.sfx.play('msg'); }
+    const txt = String(m.txt || '').slice(0, 160); if (!txt) return;
+    const e = { sys: !!m.sys, from: String(m.from || '?').slice(0, 16), color: +m.color || 0, slot: m.slot == null ? -1 : +m.slot, txt };
+    const mine = !e.sys && e.slot === mySlot();
+    A.chat.push(e); if (A.chat.length > 80) A.chat.shift();
+    renderChat();
+    const box = $('chatbox');
+    if (A.running && A.ui && box.classList.contains('hidden') && !mine) {
+      A.ui.toast(e.sys ? txt : e.from + ' : ' + txt, e.sys ? '' : 'chat', e.sys ? null : () => openChat());
+      if (!e.sys) { A.unread++; updUnread(); }
+    }
+    if (!mine && (!e.sys || !A.running)) R.sfx.play('msg');
+  }
+  function chatHtml(e) {
+    if (e.sys) return '<div class="cm sys">' + esc(e.txt) + '</div>';
+    const c = R.COLORS[e.color] || R.COLORS[0];
+    return '<div class="cm' + (e.slot === mySlot() ? ' me' : '') + '"><b style="color:' + c.light + '">' + esc(e.from) + '</b> ' + esc(e.txt) + '</div>';
+  }
+  function renderChat() {
+    const html = A.chat.length ? A.chat.map(chatHtml).join('') : '<div class="cm sys">Aucun message pour l’instant.</div>';
+    for (const el of document.querySelectorAll('.chatlog')) { el.innerHTML = html; el.scrollTop = el.scrollHeight; }
+  }
+  function updUnread() {
+    const b = $('btn-chat');
+    b.innerHTML = '💬' + (A.unread ? '<b class="badge">' + Math.min(9, A.unread) + '</b>' : '');
+  }
+  function sendChatText(txt) {
+    txt = String(txt || '').trim().slice(0, 120);
+    if (!txt) return false;
+    if (A.host) relayChat(0, txt);
+    else if (A.client) A.client.send({ t: 'chat', txt });
+    else return false;
+    return true;
+  }
+  for (const box of document.querySelectorAll('[data-chat]')) {
+    const inp = box.querySelector('.chat-in'), btn = box.querySelector('.chat-send'), q = box.querySelector('.quick');
+    // en partie, le panneau se referme après l'envoi pour revenir au jeu (l'historique reste à un toucher)
+    const send = () => { const sent = sendChatText(inp.value); if (sent) inp.value = ''; if (box.id === 'chatbox' && (sent || !inp.value)) closeChat(); };
+    btn.onclick = send;
+    inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); send(); } if (e.key === 'Escape' && box.id === 'chatbox') closeChat(); });
+    if (q) {
+      for (const t of QUICK[box.dataset.chat] || []) {
+        const b = document.createElement('button'); b.className = 'qc'; b.textContent = t;
+        b.onclick = () => { sendChatText(t); if (box.id === 'chatbox') closeChat(); };
+        q.appendChild(b);
+      }
+    }
   }
 
   // ---------- Rejoindre ----------
@@ -271,6 +364,7 @@
     A.mode = 'client';
     const cl = new R.Client({
       message: onClientMsg,
+      waiting: () => { if (A.client === cl) $('join-err').textContent = '⏳ L’hôte est momentanément absent (il partage sans doute le lien). Nouvelle tentative automatique, ne fermez pas la page…'; },
       lost: () => { if (A.client === cl) $('lostbar').classList.remove('hidden'); },
       back: () => { if (A.client === cl) $('lostbar').classList.add('hidden'); },
       gone: () => { if (A.client === cl) { $('lostbar').classList.add('hidden'); hostGone(); } },
@@ -282,6 +376,7 @@
       if (A.client !== cl) return;
       $('join-err').textContent = '';
       $('wait-slots').innerHTML = '<p class="note">Connecté. Réception du salon…</p>';
+      A.chat = []; renderChat();
       show('scr-wait');
       history.replaceState(null, '', location.pathname + location.search + '#rejoindre=' + code);
     } catch (err) {
@@ -353,6 +448,7 @@
 
   // ---------- Lancement ----------
   $('b-setup-back').onclick = () => {
+    clearLobby();
     if (A.host) { A.host.broadcast({ t: 'bye' }); const h = A.host; setTimeout(() => h.close(), 300); A.host = null; }
     show('scr-home');
   };
@@ -411,6 +507,7 @@
   }
 
   function startHostGame() {
+    clearLobby();
     const opts = gameOpts();
     const g = new R.Game(opts);
     g.me = 0; g.reveal = A.settings.reveal;
@@ -470,7 +567,11 @@
   async function keepAwake() {
     try { if ('wakeLock' in navigator) { wakeLock = await navigator.wakeLock.request('screen'); } } catch (e) { /* refusé */ }
   }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && A.running) keepAwake(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && A.running) keepAwake();
+    // quitter l'appli (WhatsApp, appel…) met la partie en pause : personne ne perd sa ville entre-temps
+    if (document.visibilityState === 'hidden' && A.running && !A.ended && !A.spectating && !A.paused) openPause();
+  });
 
   function enterGame() {
     show('game');
@@ -478,6 +579,7 @@
     ovl('ovl-end', false); ovl('ovl-pause', false);
     const online = A.mode !== 'solo';
     for (const id of ['btn-mic', 'btn-deaf', 'btn-chat']) $(id).classList.toggle('hidden', !online);
+    A.unread = 0; updUnread(); $('chatbox').classList.add('hidden');
     const net = A.host || A.client;
     updMicBtns(net ? net.voice.on : false);
     const r = new R.Renderer($('cv'), $('mini'));
@@ -574,6 +676,7 @@
   }
   function openPause() {
     A.menuOpen = true;
+    closeChat();
     if (A.mode === 'solo') A.paused = true;
     else if (!A.paused) { if (A.host) setPause(true, A.slots[0].name); else if (A.client) A.client.send({ t: 'pause', on: true }); }
     updPause();
@@ -634,23 +737,18 @@
     show('scr-home');
   }
 
-  // ---------- Discussion ----------
+  // ---------- Discussion en partie ----------
   function openChat() {
     const box = $('chatbox');
-    box.classList.toggle('hidden');
-    if (!box.classList.contains('hidden')) setTimeout(() => $('chat-in').focus(), 30);
+    if (!box.classList.contains('hidden')) { closeChat(); return; }
+    box.classList.remove('hidden');
+    A.unread = 0; updUnread(); renderChat();
+    // sur téléphone, pas de clavier d'office : les messages rapides suffisent souvent
+    if (!matchMedia('(pointer:coarse)').matches) setTimeout(() => $('chat-in').focus(), 30);
   }
+  function closeChat() { $('chatbox').classList.add('hidden'); $('chat-in').blur(); }
   $('btn-chat').onclick = openChat;
-  function sendChat() {
-    const txt = $('chat-in').value.trim().slice(0, 120);
-    $('chat-in').value = '';
-    $('chatbox').classList.add('hidden');
-    if (!txt) return;
-    if (A.host) relayChat(0, txt);
-    else if (A.client) A.client.send({ t: 'chat', txt });
-  }
-  $('chat-send').onclick = sendChat;
-  $('chat-in').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); sendChat(); } if (e.key === 'Escape') $('chatbox').classList.add('hidden'); });
+  $('chat-x').onclick = closeChat;
 
   // ---------- Aide / plein écran ----------
   $('b-help').onclick = () => ovl('ovl-help', true);
@@ -680,8 +778,13 @@
       $('join-err').textContent = '';
       show('scr-join');
       if (!$('in-name2').value) setTimeout(() => $('in-name2').focus(), 50);
+      else doJoin();
+      return true;
     }
+    return false;
   }
-  checkHash();
+  // salon d'hôte interrompu par un rechargement (onglet fermé pendant le partage) : on le rouvre
+  const resume = !location.hash.match(/rejoindre=/) && savedLobby();
+  if (resume) hostLobby(resume); else checkHash();
   window.addEventListener('hashchange', () => { if (!A.running && !A.client) checkHash(); });
 })(window.R);

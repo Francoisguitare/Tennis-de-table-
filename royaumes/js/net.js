@@ -109,34 +109,105 @@
     this.stream = null; this.on = false;
   };
 
+  // ---------- Reprise après passage en arrière-plan ----------
+  // Sur téléphone, partager le lien (WhatsApp…) met la page en veille : la liaison avec le
+  // serveur de mise en relation se coupe. On la rétablit dès que possible, avec le même code.
+  const live = new Set();
+  const wakeAll = () => { for (const n of live) try { n.wake(); } catch (e) { /* rien */ } };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wakeAll(); });
+    window.addEventListener('online', wakeAll);
+    window.addEventListener('pageshow', wakeAll);
+    window.addEventListener('focus', wakeAll);
+  }
+  const randTok = () => Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+  const SOFT = { 'peer-unavailable': 1, webrtc: 1 };
+
   // ---------- Hôte ----------
   function Host(cb) {
     this.cb = cb; this.conns = new Map(); this.peer = null; this.code = null;
     this.voice = new Voice(this);
     this.micStates = {};
+    this.closed = false; this.up = false; this.fails = 0; this.rt = null; this.pending = null;
   }
   R.Host = Host;
-  Host.prototype.start = function () {
+  // want = { code, token } pour reprendre une partie (même lien) après rechargement de la page
+  Host.prototype.start = function (want) {
+    this.token = (want && want.token) || randTok();
+    live.add(this);
     return new Promise((resolve, reject) => {
-      let tries = 0;
+      let tries = 0, sameTries = 0;
       const go = () => {
-        this.code = R.newCode();
-        const peer = new window.Peer(PREFIX + this.code, peerOptions());
-        let opened = false;
-        peer.on('open', () => { opened = true; this.peer = peer; resolve(this.code); });
-        peer.on('error', err => {
-          if (!opened && err.type === 'unavailable-id' && tries++ < 5) { peer.destroy(); go(); return; }
-          if (!opened) { reject(err); return; }
-          if (err.type === 'peer-unavailable') return;
-          this.cb.error && this.cb.error(err);
+        if (this.closed) return;
+        if (want && want.code && sameTries < 15) this.code = R.cleanCode(want.code); else this.code = R.newCode();
+        this.mk(this.code, () => resolve(this.code), (err, peer) => {
+          try { peer.destroy(); } catch (e) { /* rien */ }
+          if (err.type === 'unavailable-id') {
+            // code repris encore tenu par l'ancienne page : le serveur le libère sous une minute
+            if (want && want.code && sameTries++ < 15) { if (sameTries === 1 && this.cb.status) this.cb.status(false); setTimeout(go, 4000); return; }
+            if (tries++ < 5) { want = null; go(); return; }
+          }
+          if ((err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error' || err.type === 'socket-closed') && tries++ < 3) { setTimeout(go, 1500 * tries); return; }
+          reject(err);
         });
-        peer.on('disconnected', () => { if (!peer.destroyed) setTimeout(() => { try { peer.reconnect(); } catch (e) { /* rien */ } }, 1500); });
-        peer.on('connection', conn => this.accept(conn));
-        peer.on('call', call => this.voice.onCall(call));
       };
       go();
     });
   };
+  Host.prototype.mk = function (code, onOpen, onFail) {
+    const peer = new window.Peer(PREFIX + code, Object.assign(peerOptions(), { token: this.token }));
+    this.pending = peer; this.lastTry = Date.now();
+    let opened = false;
+    peer.on('open', () => {
+      if (this.closed) { try { peer.destroy(); } catch (e) { /* rien */ } return; }
+      const first = !opened; opened = true;
+      if (this.peer && this.peer !== peer) { try { this.peer.destroy(); } catch (e) { /* rien */ } }
+      this.peer = peer; this.pending = null; this.fails = 0;
+      this.setUp(true);
+      if (first && onOpen) { const f = onOpen; onOpen = null; f(); }
+    });
+    peer.on('error', err => {
+      if (!opened) { if (this.pending === peer) this.pending = null; if (onFail) onFail(err, peer); else this.kick(); return; }
+      if (SOFT[err.type]) return;
+      // erreurs de liaison avec le serveur : on se reconnecte sans alarmer le joueur
+      this.setUp(false); this.kick();
+    });
+    peer.on('disconnected', () => { if (this.peer === peer) { this.setUp(false); this.kick(); } });
+    peer.on('close', () => { if (this.peer === peer && !this.closed) { this.setUp(false); this.kick(); } });
+    peer.on('connection', conn => this.accept(conn));
+    peer.on('call', call => this.voice.onCall(call));
+    return peer;
+  };
+  Host.prototype.setUp = function (up) {
+    if (this.up === up) return;
+    this.up = up;
+    this.cb.status && this.cb.status(up);
+  };
+  Host.prototype.kick = function (now) {
+    if (this.closed || !this.peer) return;
+    if (this.peer.open && !this.peer.disconnected) { this.setUp(true); return; }
+    if (this.rt && !now) return;
+    clearTimeout(this.rt);
+    const delay = now ? 0 : Math.min(12000, 800 * Math.pow(1.6, this.fails));
+    this.rt = setTimeout(() => { this.rt = null; this.revive(); }, delay);
+  };
+  Host.prototype.revive = function () {
+    if (this.closed) return;
+    const p = this.peer;
+    if (p && p.open && !p.disconnected) { this.setUp(true); return; }
+    this.fails++;
+    if (this.pending && !this.pending.destroyed && Date.now() - this.lastTry < 15000) { this.kick(); return; }
+    if (p && !p.destroyed && p.disconnected && Date.now() - this.lastTry > 1000) {
+      this.lastTry = Date.now();
+      try { p.reconnect(); } catch (e) { /* rien */ }
+    } else if ((!p || p.destroyed || Date.now() - this.lastTry > 20000)) {
+      // le pair est perdu (ou bloqué) : on en recrée un avec le même code et le même jeton
+      if (this.pending) { try { this.pending.destroy(); } catch (e) { /* rien */ } }
+      this.mk(this.code, null, null);
+    }
+    this.kick();
+  };
+  Host.prototype.wake = function () { if (!this.peer || this.closed) return; if (!this.peer.open || this.peer.disconnected) this.kick(true); };
   Host.prototype.accept = function (conn) {
     const rs = new Reasm();
     const info = { conn, rs, name: '', cid: '', slot: -1, last: Date.now() };
@@ -158,10 +229,16 @@
   };
   Host.prototype.voicePeers = function () { return [...this.conns.values()].filter(i => i.slot >= 0).map(i => i.conn.peer); };
   Host.prototype.sendMicState = function (on) { this.micStates.host = on; this.cb.mic && this.cb.mic('host', on); };
-  Host.prototype.kick = function (info) { this.send(info, { t: 'kick' }); setTimeout(() => { try { info.conn.close(); } catch (e) { /* rien */ } }, 300); };
-  Host.prototype.close = function () { this.voice.stop(); try { this.peer && this.peer.destroy(); } catch (e) { /* rien */ } };
+  Host.prototype.kickOut = function (info) { this.send(info, { t: 'kick' }); setTimeout(() => { try { info.conn.close(); } catch (e) { /* rien */ } }, 300); };
+  Host.prototype.close = function () {
+    this.closed = true; live.delete(this); clearTimeout(this.rt);
+    this.voice.stop();
+    try { this.peer && this.peer.destroy(); } catch (e) { /* rien */ }
+    try { this.pending && this.pending.destroy(); } catch (e) { /* rien */ }
+  };
 
   // ---------- Invité ----------
+  const JOIN_WAIT = 150000, LOST_WAIT = 300000;
   function Client(cb) {
     this.cb = cb; this.peer = null; this.conn = null; this.rs = new Reasm();
     this.voice = new Voice(this);
@@ -170,65 +247,97 @@
   R.Client = Client;
   Client.prototype.join = function (code, hello) {
     this.code = R.cleanCode(code); this.hello = hello;
+    live.add(this);
     return new Promise((resolve, reject) => {
       const peer = new window.Peer(peerOptions());
       this.peer = peer;
-      let done = false;
-      const fail = e => { if (!done) { done = true; reject(e); } };
-      const timer = setTimeout(() => fail(new Error('Délai dépassé : partie introuvable ou connexion bloquée.')), 20000);
-      peer.on('open', () => this.connect(() => { if (!done) { done = true; clearTimeout(timer); resolve(); } }, fail));
+      let done = false, waiting = false;
+      const t0 = Date.now();
+      const fin = () => { done = true; this.joining = null; clearTimeout(this.jt); };
+      const fail = e => { if (!done) { fin(); reject(e); } };
+      const ok = () => { if (!done) { fin(); resolve(); } };
+      const again = ms => { clearTimeout(this.jt); this.jt = setTimeout(attempt, ms); };
+      // tant que l'hôte est absent (il partage le lien, par exemple), on réessaie tout seul
+      const attempt = () => {
+        if (done || this.closed) return;
+        if (Date.now() - t0 > JOIN_WAIT) { fail(new Error(waiting ? 'Partie introuvable : l’hôte n’est pas revenu dans le jeu. Vérifiez le code ou demandez-lui un nouveau lien.' : 'Délai dépassé : connexion impossible (réseau bloqué ?).')); return; }
+        if (peer.destroyed) { fail(new Error('Impossible de joindre le serveur de mise en relation. Vérifiez votre connexion internet.')); return; }
+        if (peer.disconnected) { try { peer.reconnect(); } catch (e) { /* rien */ } again(3000); return; }
+        if (peer.open) this.connect(ok, () => {});
+        again(9000);
+      };
+      this.joining = attempt;
+      peer.on('open', () => { if (!done) { clearTimeout(this.jt); attempt(); } });
       peer.on('error', err => {
-        if (err.type === 'peer-unavailable') { if (!done) { clearTimeout(timer); fail(new Error('Partie introuvable : vérifiez le code (l’hôte doit garder la page ouverte).')); } return; }
-        if (!done) { clearTimeout(timer); fail(err); return; }
+        if (err.type === 'peer-unavailable') {
+          if (!done) { if (!waiting) { waiting = true; this.cb.waiting && this.cb.waiting(); } again(3000); }
+          return;
+        }
+        if (!done) {
+          if (peer.destroyed || !peer.open && !peer.disconnected) { fail(new Error('Impossible de joindre le serveur de mise en relation (' + (err.type || err.message) + '). Vérifiez votre connexion internet.')); return; }
+          again(3000); return;
+        }
         this.cb.error && this.cb.error(err);
       });
-      peer.on('disconnected', () => { if (!peer.destroyed && !this.closed) setTimeout(() => { try { peer.reconnect(); } catch (e) { /* rien */ } }, 1500); });
+      peer.on('disconnected', () => { if (!peer.destroyed && !this.closed) setTimeout(() => { if (peer.disconnected && !peer.destroyed && !this.closed) try { peer.reconnect(); } catch (e) { /* rien */ } }, 1500); });
       peer.on('call', call => this.voice.onCall(call));
+      again(12000);
     });
   };
   Client.prototype.connect = function (ok, fail) {
+    if (this.conn && !this.conn.open) { try { this.conn.close(); } catch (e) { /* rien */ } }
     const conn = this.peer.connect(PREFIX + this.code, { reliable: true, serialization: 'raw' });
     this.conn = conn;
     let opened = false;
     conn.on('open', () => {
+      if (this.conn !== conn || this.closed) { try { conn.close(); } catch (e) { /* rien */ } return; }
       opened = true; this.lastMsg = Date.now();
       this.send(Object.assign({ t: 'hello' }, this.hello));
       ok && ok();
     });
     conn.on('data', d => {
+      if (this.conn !== conn) return;
       const s = this.rs.push(d); if (s == null) return;
       const m = parse(s); if (!m) return;
       this.lastMsg = Date.now();
       if (m.t === 'pong') { this.rtt = Date.now() - m.k; return; }
       this.cb.message && this.cb.message(m);
     });
-    conn.on('close', () => { if (this.conn === conn && !this.closed) this.lost(); });
+    conn.on('close', () => { if (this.conn === conn && opened && !this.closed) this.lost(); });
     conn.on('error', e => { if (!opened) fail && fail(e); });
     clearInterval(this.pingT);
     this.pingT = setInterval(() => {
-      if (this.closed) return;
+      if (this.closed || this.conn !== conn || !opened) return;
       this.send({ t: 'ping', k: Date.now() });
-      if (this.lastMsg && Date.now() - this.lastMsg > 9000 && this.conn === conn) { try { conn.close(); } catch (e) { /* rien */ } this.lost(); }
+      if (this.lastMsg && Date.now() - this.lastMsg > 9000) { try { conn.close(); } catch (e) { /* rien */ } this.lost(); }
     }, 2000);
   };
   Client.prototype.lost = function () {
     if (this.reconnecting || this.closed) return;
     this.reconnecting = true;
     this.cb.lost && this.cb.lost();
-    let n = 0;
+    const t0 = Date.now();
     const retry = () => {
-      if (this.closed) return;
-      if (n++ > 30) { this.reconnecting = false; this.cb.gone && this.cb.gone(); return; }
-      if (this.peer.disconnected) { try { this.peer.reconnect(); } catch (e) { /* rien */ } }
-      this.connect(() => { this.reconnecting = false; this.cb.back && this.cb.back(); }, () => {});
-      setTimeout(() => { if (this.reconnecting) retry(); }, 3000);
+      if (this.closed || !this.reconnecting) return;
+      if (Date.now() - t0 > LOST_WAIT) { this.reconnecting = false; this.cb.gone && this.cb.gone(); return; }
+      if (this.peer.disconnected && !this.peer.destroyed) { try { this.peer.reconnect(); } catch (e) { /* rien */ } }
+      else if (this.peer.open) this.connect(() => { this.reconnecting = false; clearTimeout(this.lt); this.cb.back && this.cb.back(); }, () => {});
+      clearTimeout(this.lt); this.lt = setTimeout(retry, 3000);
     };
-    setTimeout(retry, 1000);
+    this.retryNow = retry;
+    clearTimeout(this.lt); this.lt = setTimeout(retry, 800);
+  };
+  Client.prototype.wake = function () {
+    if (this.closed) return;
+    this.lastMsg = Date.now(); // laisse le temps aux messages en attente d'arriver
+    if (this.peer && this.peer.disconnected && !this.peer.destroyed) { try { this.peer.reconnect(); } catch (e) { /* rien */ } }
+    if (this.joining) { clearTimeout(this.jt); this.jt = setTimeout(this.joining, 600); }
+    else if (this.reconnecting && this.retryNow) { clearTimeout(this.lt); this.lt = setTimeout(this.retryNow, 600); }
   };
   Client.prototype.send = function (obj) { return sendStr(this.conn, JSON.stringify(obj)); };
   Client.prototype.voicePeers = function () { return this.others.filter(id => id && id !== this.peer.id); };
   Client.prototype.sendMicState = function (on) { this.send({ t: 'mic', on }); };
-  Client.prototype.close = function () { this.closed = true; clearInterval(this.pingT); this.voice.stop(); try { this.peer && this.peer.destroy(); } catch (e) { /* rien */ } };
+  Client.prototype.close = function () { this.closed = true; live.delete(this); clearInterval(this.pingT); clearTimeout(this.jt); clearTimeout(this.lt); this.voice.stop(); try { this.peer && this.peer.destroy(); } catch (e) { /* rien */ } };
 
   R.PEER_PREFIX = PREFIX;
 })(typeof globalThis !== 'undefined' ? (globalThis.R = globalThis.R || {}) : (window.R = window.R || {}));

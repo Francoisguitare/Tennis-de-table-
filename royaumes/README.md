@@ -7,6 +7,9 @@ Jeu de stratégie médiévale en temps réel, pensé d'abord pour le smartphone 
 - **Solo** : ouvrir `index.html` (même en local) → « Jouer contre l'ordinateur ».
 - **En ligne** : la page doit être servie en HTTPS (GitHub Pages par exemple). L'hôte clique « Créer une partie en ligne » et partage le lien ; les amis l'ouvrent sur leur téléphone et arrivent directement dans le salon. L'hôte doit garder la page ouverte pendant la partie.
 - **Micro** : bouton 🎙️ (activer / couper), 🔊 coupe le son des autres joueurs. Fonctionne dans le salon et en jeu.
+- **Partager** : bouton WhatsApp direct (message et lien déjà écrits), « Autres applis » (SMS, Messenger…) ou copier. On peut aller dans WhatsApp puis revenir : le salon garde son code, se reconnecte tout seul et se rouvre même si le téléphone a fermé l'onglet. Pendant ce temps, les amis qui ouvrent le lien patientent automatiquement au lieu de voir « partie introuvable ».
+- **Discussion** : dans le salon et en partie (💬), avec historique, messages rapides en un toucher (« Attaque ! », « À l'aide ! », « J'arrive »…) et pastille de messages non lus.
+- Quitter l'appli en pleine partie (appel, WhatsApp…) met la partie en pause pour tout le monde ; un joueur coupé se reconnecte seul pendant 5 minutes.
 
 ### Mise en ligne avec GitHub Pages
 
