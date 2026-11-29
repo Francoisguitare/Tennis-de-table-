@@ -91,6 +91,11 @@ label.f{display:block;font-size:13px;color:var(--mut);margin:8px 0 4px}
 #top .tbtn::after{content:'';position:absolute;inset:-5px -2px}
 #top .tbtn b{font-size:12px}
 #top .tbtn.warn{background:#7a5a1a;border-color:#c99a3a}
+#btn-idle.warn{animation:idleglow 2.2s ease-in-out infinite}
+#btn-idle.ping{animation:idleping .5s ease-out 3,idleglow 2.2s ease-in-out 1.5s infinite}
+@keyframes idleglow{0%,100%{box-shadow:0 0 0 0 rgba(255,200,80,0)}50%{box-shadow:0 0 0 3px rgba(255,200,80,.45)}}
+@keyframes idleping{0%{transform:scale(1)}40%{transform:scale(1.18)}100%{transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){#btn-idle.warn,#btn-idle.ping{animation:none}}
 #top .tbtn.on{background:#2d6a2d;border-color:#6c6}
 #top .tbtn.live{background:#8a2a20;border-color:#e55}
 #t-age{font-family:Cinzel,serif;color:var(--gold);padding:0 4px 0 8px;white-space:nowrap}

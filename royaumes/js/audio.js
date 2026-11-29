@@ -496,6 +496,10 @@
       nz(v, { d: 0.04, g: 0.25, ft: 'bandpass', f: rr(1300, 1900), q: 0.9 });
       nz(v, { b: 'n', d: 0.07, g: 0.25, ft: 'lowpass', f: 450 });
     },
+    splash(v) {                                  // ligne qui plonge, poisson qui frétille
+      tone(v, { f: rr(520, 700), f2: rr(170, 230), d: 0.12, g: 0.12 });
+      nz(v, { b: 'r', d: rr(0.18, 0.3), a: 0.01, g: 0.16, ft: 'bandpass', f: rr(1400, 2200), q: 0.7 });
+    },
     farm(v) {                                    // houe dans la terre
       nz(v, { b: 'r', d: rr(0.15, 0.26), a: 0.03, g: 0.3, ft: 'bandpass', f: rr(1100, 1700), q: 0.8 });
       nz(v, { b: 'n', d: 0.06, g: 0.2, ft: 'lowpass', f: 380 });
@@ -724,6 +728,7 @@
     chop: { g: 0.15, w: 0.06, d: 0.12, gap: 0.08, n: 2, lo: true },
     mine_hit: { g: 0.2, w: 0.06, d: 0.14, gap: 0.08, n: 2, lo: true },
     farm: { g: 0.45, w: 0.04, d: 0.26, gap: 0.12, n: 2, lo: true },
+    splash: { g: 0.4, w: 0.05, d: 0.3, gap: 0.12, n: 2, lo: true },
     hit: { g: 0.5, w: 0.06, d: 0.18, gap: 0.05, n: 4, lo: true },
     death: { g: 0.27, w: 0.1, d: 0.4, gap: 0.08, n: 3, lo: true },
     arrow: { g: 0.9, w: 0.05, d: 0.2, gap: 0.06, n: 3, lo: true },

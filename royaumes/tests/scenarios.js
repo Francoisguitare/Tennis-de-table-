@@ -550,6 +550,30 @@ function freeArea(g, cx, cy) { // case dégagée proche de (cx,cy)
   ok(units(g, 0, 'villager').some(v => v.cmd && v.cmd.k === 'build' && v.cmd.t === tc0.id), 'IA : répare son hôtel de ville');
 }
 
+// 33. Pêche depuis la rive
+{
+  const g = newGame({ mapType: 'lacs' }); g.rehash();
+  const tc = tcOf(g, 0);
+  const fish = g.list.filter(e => e.k === 'r' && e.t === 'fish');
+  ok(fish.length >= 4, 'des poissons sur la carte des lacs (' + fish.length + ')');
+  fish.sort((a, b) => Math.hypot(a.x - tc.x, a.y - tc.y) - Math.hypot(b.x - tc.x, b.y - tc.y));
+  const f = fish[0];
+  ok(g.T[Math.floor(f.y) * g.N + Math.floor(f.x)] === 1, 'poisson dans l’eau');
+  const sp = freeSpot(g, 0, 'mill', f);
+  if (sp) g.addBld('mill', 0, sp.tx, sp.ty, true);
+  // un villageois sur la rive, à côté du banc
+  let land = null;
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) { const x = Math.floor(f.x) + dx, y = Math.floor(f.y) + dy; if (g.T[y * g.N + x] !== 1 && !g.pf.solid[y * g.N + x]) { land = [x + 0.5, y + 0.5]; break; } }
+  const [v] = spawnAt(g, 'villager', 0, land[0], land[1]);
+  const f0 = g.players[0].res.f, a0 = f.amt;
+  g.command(0, { c: 'target', ids: [v.id], id: f.id }); g.step();
+  ok(v.cmd && v.cmd.k === 'gather' && v.cmd.rt === 'f', 'ordre de pêche accepté');
+  run(g, 90);
+  ok(f.amt < a0 - 15, 'le banc diminue (' + Math.round(a0 - f.amt) + ' pêchés)');
+  ok(g.players[0].res.f > f0 + 10, 'nourriture rapportée (' + Math.round(g.players[0].res.f - f0) + ')');
+  ok(R.gatherRate(g.players[0], 'fish') > R.gatherRate(g.players[0], 'berry'), 'la pêche rapporte plus que la cueillette');
+}
+
 ok(errs.length === 0, 'aucune exception (' + errs.length + ')');
 if (errs.length) console.log([...new Set(errs)].slice(0, 5).join('\n'));
 console.log(passes + ' réussis, ' + fails + ' échecs');

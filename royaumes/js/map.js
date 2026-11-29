@@ -227,6 +227,25 @@
       if (allOk) break;
     }
 
+    // Poissons : dans l'eau, le long des rives, pêchés depuis la terre ferme
+    const fishOk = (x, y) => {
+      if (!inb(x, y) || T[idx(x, y)] !== 1 || occ[idx(x, y)] !== 0) return false;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (inb(nx, ny) && T[idx(nx, ny)] !== 1 && occ[idx(nx, ny)] !== 1) return true;
+      }
+      return false;
+    };
+    const fc = [];
+    for (let y = 3; y < N - 3; y++) for (let x = 3; x < N - 3; x++) if (fishOk(x, y) && distToStart(x, y) >= 6) fc.push([x, y]);
+    for (let i = fc.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); const t = fc[i]; fc[i] = fc[j]; fc[j] = t; }
+    const fishMax = Math.max(4, Math.round(N * N / 280)), fishAt = [];
+    for (const [x, y] of fc) {
+      if (fishAt.length >= fishMax) break;
+      if (fishAt.some(([a, b]) => Math.max(Math.abs(a - x), Math.abs(b - y)) < 3)) continue;
+      fishAt.push([x, y]); put('fish', x, y);
+    }
+
     return { N, T, objects, animals, starts };
   };
 

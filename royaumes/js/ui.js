@@ -189,6 +189,11 @@
 
   // ---------- Sélection ----------
   P.setSel = function (ids) {
+    const before = this.selSet || new Set();
+    let pops = 0;
+    for (const id of ids) { if (!before.has(id) && pops++ < 30 && this.r) this.r.addFx({ k: 'sel', id }); }
+    if (pops && this.lastPtrTouch) vibrate(8);
+    if (!(ids.length === 1 && ids[0] === this.idleChain)) this.idleChain = 0;
     this.sel = ids.slice(0, 250);
     this.selSet = new Set(this.sel);
     this.page = 'eco'; this.mode = null; this.boxToggle = false; this.trib = null;
@@ -324,7 +329,7 @@
     const own = this.ownSelUnits();
     const hit = this.pick(sx, sy, touch, own);
     if (this.mode === 'amove') {
-      if (own.length) { this.send({ c: 'move', ids: own.map(u => u.id), x: wx, y: wy, am: true }); r.addFx({ k: 'mark', x: wx, y: wy, c: '#ff7050' }); R.sfx.play('cmd'); }
+      if (own.length) { this.send({ c: 'move', ids: own.map(u => u.id), x: wx, y: wy, am: true }); r.addFx({ k: 'mark', x: wx, y: wy, c: '#ff7050' }); r.addFx({ k: 'ack', ids: own.slice(0, 30).map(u => u.id), x: wx, y: wy, c: '#ff7050' }); R.sfx.play('cmd'); vibrate(14); }
       this.mode = null; this.refresh(true); return;
     }
     if (this.mode === 'rally') {
@@ -411,20 +416,49 @@
   };
   P.sndAt = function (name, x, y, extra) { const o = this.sndOpts(x, y, extra); if (o) R.sfx.play(name, o); };
 
-  P.commandAt = function (us, hit, wx, wy) {
+  // ce que l'ordre va faire, pour l'afficher sur la cible : [icône, couleur, son de travail]
+  P.orderKind = function (us, hit) {
     const w = this.w, me = this.me();
+    const vill = us.some(u => u.t === 'villager'), monks = us.every(u => u.t === 'monk');
+    if (hit.o >= 0 && w.enemy(me, hit.o)) return monks ? ['✨', '#fff0a0'] : ['⚔️', '#ff5a4a'];
+    if (hit.k === 'r') {
+      if (!vill) return ['', '#ffe27a'];
+      return { tree: ['🪓', '#ffe27a', 'chop'], gold: ['⛏️', '#ffd24a', 'mine_hit'], stone: ['⛏️', '#d8d8d8', 'mine_hit'], berry: ['🫐', '#ff9ab0', 'farm'], fish: ['🎣', '#8fd8ff', 'farm'], carcass: ['🍖', '#ffb070', 'farm'] }[hit.t] || ['', '#ffe27a'];
+    }
+    if (hit.k === 'u' && U[hit.t].animal) return vill ? ['🍖', '#ffb070'] : hit.t === 'deer' || hit.t === 'boar' ? ['⚔️', '#ff5a4a'] : ['', '#ffe27a'];
+    if (hit.k === 'u' && monks && hit.hp < hit.mhp) return ['✚', '#a8ffb0'];
+    if (hit.k === 'b' && vill && hit.o === me) {
+      if (B[hit.t].farm && hit.built) return ['🌾', '#e8d06a', 'farm'];
+      if (!hit.built || hit.hp < hit.mhp) return ['🔨', '#ffe27a', 'build_hit'];
+      if (B[hit.t].drop && us.some(u => u.carry && u.carry.n >= 1 && B[hit.t].drop.includes(u.carry.t))) return ['📦', '#ffe27a'];
+    }
+    return ['', '#9ef09e'];
+  };
+  P.commandAt = function (us, hit, wx, wy) {
+    const w = this.w, me = this.me(), r = this.r;
     const ids = us.map(u => u.id);
     if (hit && hit.k === 'u' && hit.o === me && !U[hit.t].animal && !(us.every(u => u.t === 'monk') && hit.hp < hit.mhp)) hit = null;
+    const ackIds = ids.slice(0, 30);
     if (hit) {
       this.send({ c: 'target', ids, id: hit.id });
-      const enemy = hit.o >= 0 && w.enemy(me, hit.o);
-      this.r.addFx({ k: 'mark', x: hit.x, y: hit.y, c: enemy ? '#ff5050' : '#ffe060' });
+      const [ic, col, work] = this.orderKind(us, hit);
+      r.addFx({ k: 'tgt', id: hit.id, x: hit.x, y: hit.y, c: col, ic });
+      r.addFx({ k: 'ack', ids: ackIds, tid: hit.id, x: hit.x, y: hit.y, c: col });
+      if (work) setTimeout(() => R.sfx.play(work, { gain: 0.5 }), 160);
     } else {
       this.send({ c: 'move', ids, x: wx, y: wy });
-      this.r.addFx({ k: 'mark', x: wx, y: wy, c: '#7cff7c' });
+      r.addFx({ k: 'mark', x: wx, y: wy, c: '#7cff7c' });
+      r.addFx({ k: 'ack', ids: ackIds, x: wx, y: wy, c: '#7cff7c' });
     }
     R.sfx.play('cmd');
     if (us[0]) R.sfx.play('sel_unit', { t: us[0].t, gain: 0.6 });
+    vibrate(14);
+    // enchaînement : un villageois inactif reçoit son ordre → on passe au suivant
+    if (this.idleChain && us.length === 1 && us[0].id === this.idleChain) {
+      this.idleChain = 0;
+      clearTimeout(this.chainT);
+      this.chainT = setTimeout(() => { if (this.sel.length === 1 && this.sel[0] === us[0].id) this.nextIdle(true); }, 650);
+    }
   };
 
   P.boxSelect = function (b) {
@@ -668,6 +702,7 @@
     if (R.audio && R.audio.isStarted && !R.audio.isStarted()) R.audio.start();
     this.r.cv.setPointerCapture(ev.pointerId);
     const touch = ev.pointerType !== 'mouse';
+    this.lastPtrTouch = touch; this.glide = null;
     this.ptrs.set(ev.pointerId, { x: ev.offsetX, y: ev.offsetY, x0: ev.offsetX, y0: ev.offsetY, t0: performance.now(), btn: ev.button, touch, cx: this.r.cam.x, cy: this.r.cam.y });
     if (this.ptrs.size === 2) {
       clearTimeout(this.lpT); this.box = null;
@@ -764,16 +799,60 @@
   };
   P.pCancel = function (ev) { this.ptrs.delete(ev.pointerId); clearTimeout(this.lpT); this.box = null; this.pinch = null; };
 
-  P.nextIdle = function () {
+  P.nextIdle = function (chained) {
     const me = this.me();
     const idle = [];
     for (const e of this.w.ents.values()) if (e.k === 'u' && e.o === me && e.t === 'villager' && isIdle(e)) idle.push(e);
-    if (!idle.length) { this.toast('Aucun villageois inactif.', ''); return; }
+    if (!idle.length) { if (!chained) this.toast('Aucun villageois inactif.', ''); else this.toast('✅ Plus aucun villageois inactif.', 'ok'); return; }
     idle.sort((a, b) => a.id - b.id);
     this.idleIdx = (this.idleIdx + 1) % idle.length;
-    const e = idle[this.idleIdx];
+    this.goIdle(idle[this.idleIdx]);
+  };
+  // va jusqu'au villageois (caméra qui glisse), le sélectionne, et enchaîne sur le suivant après son ordre
+  P.goIdle = function (e) {
+    if (!e || e.dead || !this.w.ents.get(e.id)) return;
     this.setSel([e.id]);
-    this.center(e.x, e.y);
+    this.idleChain = e.id;
+    this.glideTo(e.x, e.y);
+    R.sfx.play('sel_unit', { t: 'villager' });
+  };
+  P.glideTo = function (x, y) {
+    const c = this.r.cam, x0 = c.x, y0 = c.y;
+    this.center(x, y);
+    const x1 = c.x, y1 = c.y;
+    c.x = x0; c.y = y0;
+    const d = Math.hypot(x1 - x0, y1 - y0);
+    if (d < 4) { c.x = x1; c.y = y1; return; }
+    this.glide = { x0, y0, x1, y1, t: 0, d: Math.min(0.55, 0.22 + d / 4000) };
+  };
+  // Un villageois vient de s'arrêter (ressource épuisée, chantier fini…) : on le signale une fois,
+  // avec un bandeau à toucher pour y aller directement.
+  P.idleWatch = function () {
+    const me = this.me(), now = this.r.t;
+    const seen = this.idleSeen || (this.idleSeen = new Map());
+    const first = !this.idleInit; this.idleInit = true;
+    const fresh = [];
+    for (const e of this.w.ents.values()) {
+      if (e.k !== 'u' || e.o !== me || e.t !== 'villager') continue;
+      const idle = isIdle(e);
+      let st = seen.get(e.id);
+      if (!st) { st = { idle, since: now, told: first && idle, seen: now }; seen.set(e.id, st); }
+      st.seen = now;
+      if (idle && !st.idle) { st.since = now; st.told = false; }
+      st.idle = idle;
+      if (idle && !st.told && now - st.since > 2.5) {
+        st.told = true;
+        if (!(this.selSet && this.selSet.has(e.id))) fresh.push(e);
+      }
+    }
+    if (seen.size > 400 || (now | 0) % 10 === 0) for (const [id, st] of seen) if (now - st.seen > 3) seen.delete(id);
+    if (!fresh.length || now - (this.idleToastT || -99) < 6) return;
+    this.idleToastT = now;
+    const e = fresh[0];
+    const txt = fresh.length > 1 ? '🧑‍🌾 ' + fresh.length + ' villageois ne font plus rien — toucher pour y aller' : '🧑‍🌾 Un villageois ne fait plus rien — toucher pour y aller';
+    this.toast(txt, 'warn', () => { const v = this.w.ents.get(e.id); if (v && isIdle(v)) this.goIdle(v); else this.nextIdle(); });
+    this.sndAt('sel_unit', e.x, e.y, { t: 'villager', gain: 0.45 });
+    const bi = $('btn-idle'); bi.classList.remove('ping'); void bi.offsetWidth; bi.classList.add('ping');
   };
   P.nextIdleMil = function () {
     const me = this.me();
@@ -784,7 +863,7 @@
     this.milIdx = (this.milIdx + 1) % idle.length;
     const e = idle[this.milIdx];
     this.setSel([e.id]);
-    this.center(e.x, e.y);
+    this.glideTo(e.x, e.y);
   };
   P.goHome = function (select) {
     const me = this.me();
@@ -838,6 +917,7 @@
     const bi = $('btn-idle');
     bi.querySelector('b').textContent = n;
     bi.classList.toggle('warn', n > 0);
+    if (!n) bi.classList.remove('ping');
     const bm = $('btn-idlemil');
     if (bm) { bm.querySelector('b').textContent = nm; bm.classList.toggle('hidden', nm === 0); }
     const ba = $('btn-alert');
@@ -890,7 +970,7 @@
     const t = c.t ? this.w.ents.get(c.t) : null;
     const nm = t ? (t.k === 'b' ? B[t.t].name : t.k === 'u' ? U[t.t].name : R.RES_LABEL[t.t] || '') : '';
     switch (c.k) {
-      case 'gather': { const rt = this.villRes(e); return t && t.k === 'b' ? 'Cultive la ferme' : 'Récolte : ' + (rt ? R.RES_NAME[rt].toLowerCase() : nm.toLowerCase()); }
+      case 'gather': { const rt = this.villRes(e); return t && t.k === 'b' ? 'Cultive la ferme' : t && t.t === 'fish' ? 'Pêche' : 'Récolte : ' + (rt ? R.RES_NAME[rt].toLowerCase() : nm.toLowerCase()); }
       case 'dropat': return 'Dépose ' + (e.carry && R.RES_NAME[e.carry.t] ? R.RES_NAME[e.carry.t].toLowerCase() : '');
       case 'build': return t && t.built ? 'Répare : ' + nm : 'Construit : ' + nm;
       case 'move': return c.am ? 'Attaque en chemin' : 'Se déplace';
@@ -1337,7 +1417,8 @@
       } else if (workers.length) {
         const e = workers[(Math.random() * workers.length) | 0];
         const t = e.carry && e.carry.t;
-        const name = t === 'w' || t === 'wood' ? 'chop' : (t === 'g' || t === 's' || t === 'gold' || t === 'stone') ? 'mine_hit' : 'farm';
+        let name = t === 'w' || t === 'wood' ? 'chop' : (t === 'g' || t === 's' || t === 'gold' || t === 'stone') ? 'mine_hit' : 'farm';
+        if (name === 'farm') { const c = cmdOf(e), tg = c && c.t ? this.w.ents.get(c.t) : null; if (tg && tg.t === 'fish') name = 'splash'; }
         this.sndAt(name, e.x, e.y, { gain: 0.6 });
         this.workT = 0.9 + Math.random() * 1.6;
       } else this.workT = 0.8;
@@ -1361,8 +1442,16 @@
 
   P.frame = function (dt) {
     this.audioTick(dt);
+    if (this.glide) {
+      const g = this.glide, c = this.r.cam;
+      g.t += dt;
+      const q = Math.min(1, g.t / g.d), e = q < 0.5 ? 2 * q * q : 1 - Math.pow(-2 * q + 2, 2) / 2;
+      c.x = g.x0 + (g.x1 - g.x0) * e; c.y = g.y0 + (g.y1 - g.y0) * e;
+      this.r.clampCam();
+      if (q >= 1) this.glide = null;
+    }
     this.refreshT -= dt;
-    if (this.refreshT <= 0) { this.refreshT = 0.2; this.refresh(false); this.agePings(); }
+    if (this.refreshT <= 0) { this.refreshT = 0.2; this.refresh(false); this.agePings(); this.idleWatch(); }
     this.hoverT -= dt;
     if (this.hoverDirty && this.hoverT <= 0) { this.hoverDirty = false; this.hoverT = 0.06; this.updHover(); }
     const c = this.r.cam, sp = 700 * dt / c.z;

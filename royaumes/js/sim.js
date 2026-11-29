@@ -3,13 +3,13 @@
   'use strict';
   const U = R.UNITS, B = R.BLDS, TE = R.TECHS;
 
-  const GATHER = { w: 0.39, berry: 0.31, sheep: 0.33, hunt: 0.40, farm: 0.32, g: 0.38, s: 0.36 };
+  const GATHER = { w: 0.39, berry: 0.31, sheep: 0.33, hunt: 0.40, farm: 0.32, fish: 0.40, g: 0.38, s: 0.36 };
   const RES_TYPES = {
     tree: { rt: 'w', amt: 100 }, gold: { rt: 'g', amt: 800 }, stone: { rt: 's', amt: 350 },
-    berry: { rt: 'f', amt: 125 }, carcass: { rt: 'f', amt: 100, walk: true }
+    berry: { rt: 'f', amt: 125 }, fish: { rt: 'f', amt: 200 }, carcass: { rt: 'f', amt: 100, walk: true }
   };
   R.RES_TYPES = RES_TYPES;
-  R.RES_LABEL = { tree: 'Arbre', gold: "Mine d'or", stone: 'Carrière de pierre', berry: 'Buisson de baies', carcass: 'Carcasse' };
+  R.RES_LABEL = { tree: 'Arbre', gold: "Mine d'or", stone: 'Carrière de pierre', berry: 'Buisson de baies', fish: 'Poissons', carcass: 'Carcasse' };
 
   function has(p, t) { return !!(p && p.techs && p.techs[t]); }
 
@@ -1369,7 +1369,7 @@
     if (Math.abs(r.x - u.x) > 0.05) u.face = r.x > u.x ? 1 : -1;
     if (isFarm) r.farmer = u.id;
     let kind = rt;
-    if (isFarm) kind = 'farm'; else if (r.t === 'berry') kind = 'berry'; else if (r.t === 'carcass') kind = r.from === 'deer' || r.from === 'boar' ? 'hunt' : 'sheep';
+    if (isFarm) kind = 'farm'; else if (r.t === 'berry' || r.t === 'fish') kind = r.t; else if (r.t === 'carcass') kind = r.from === 'deer' || r.from === 'boar' ? 'hunt' : 'sheep';
     const rate = R.gatherRate(p, kind);
     u.carry.t = rt;
     let amt = rate * dt;

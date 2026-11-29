@@ -18,12 +18,15 @@ Dans le dépôt : Settings → Pages → « Deploy from a branch », choisir la 
 ## Contenu
 
 - 4 ressources (nourriture, bois, or, pierre), villageois, dépôts, maisons, fermes qui se ressèment.
+- Pêche : des bancs de poissons dans les lacs et rivières, pêchés depuis la rive (canne à pêche, plus rapide que la cueillette).
 - 4 âges, 20 bâtiments, 12 unités (plus leurs améliorations jusqu'au dernier âge), 37 technologies, marché et tributs entre alliés, palissades, murs et portes, garnison et cloche d'alarme (les villageois sans place attendent à l'abri puis reprennent leur travail).
 - Gibier : moutons, cerfs et sangliers (qui chargent : à chasser à plusieurs).
 - Combat à contres (lanciers > cavalerie > archers > infanterie, tirailleurs > archers), précision des tirs (on peut esquiver une flèche en bougeant), dégâts de zone du mangonneau (y compris sur ses propres troupes), siège (bélier, mangonneau, trébuchet à déployer), moines (soin, conversion).
 - Déplacements de groupe en formation (bouton « Rangs / Libre »), postures (agressif, défensif, position, passif), riposte automatique.
 - Victoire par conquête ou par merveille ; équipes et alliances ; IA facile / normale / difficile ; jusqu'à 6 joueurs.
 - Sons : musique d'ambiance générée (nappes douces qui ne bouclent jamais, petites phrases de luth ou de flûte), bruits de nature selon ce qu'on regarde (vent, feuillages, eau, plusieurs oiseaux, grillons), un son propre à chaque bâtiment, chantiers et récolte audibles, cloche d'alarme, cor d'attaque. Volumes musique / nature / effets dans le menu ☰.
+- Chaque ordre se voit : la cible clignote avec l'icône de l'action (🪓 ⛏️ 🎣 🌾 🔨 ⚔️…), un trait part de chaque unité, un repère se pose au sol pour un déplacement, et le téléphone vibre légèrement. Une unité sélectionnée montre un trait discret vers ce qu'elle fait.
+- Villageois inactifs : bandeau « un villageois ne fait plus rien — toucher pour y aller », bouton 🧑‍🌾 qui pulse ; la caméra glisse jusqu'au villageois, et après lui avoir donné un ordre on passe tout seul au suivant.
 - Toucher au pixel près : seuls les dessins réels comptent (pas l'ombre ni le sol autour d'un bâtiment) ; avec une sélection en cours, toucher à côté de ses unités les déplace.
 - Brouillard de guerre, minicarte, sélection tactile (appui long, double touche, pincer pour zoomer), souris et clavier sur ordinateur (raccourcis selon la position des boutons, groupes Alt+1…9).
 
@@ -42,6 +45,6 @@ Dans le dépôt : Settings → Pages → « Deploy from a branch », choisir la 
 ## Tests
 
 ```
-node tests/scenarios.js        # 92 vérifications du moteur + fuzz de commandes réseau (QUICK=1 : sans les longues parties IA)
+node tests/scenarios.js        # 98 vérifications du moteur + fuzz de commandes réseau (QUICK=1 : sans les longues parties IA)
 node tests/sim-test.js 1,2,3 30 2   # parties IA contre IA (graines, minutes, joueurs)
 ```

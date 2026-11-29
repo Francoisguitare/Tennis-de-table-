@@ -747,6 +747,11 @@
         const t = carry ? '' : tool;
         if (t === 'w') { ctx.fillStyle = '#7a5530'; ctx.fillRect(0, -10, 2, 14); ctx.fillStyle = '#c0c6cc'; ctx.fillRect(-2, -11, 6, 4); ctx.fillStyle = '#e8eef2'; ctx.fillRect(3, -11, 1, 4); }
         else if (t === 'g' || t === 's') { ctx.fillStyle = '#7a5530'; ctx.fillRect(0, -10, 2, 14); ctx.strokeStyle = '#c0c6cc'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(1, -8, 6, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke(); }
+        else if (t === 'r') { // canne à pêche
+          ctx.strokeStyle = '#6a4a28'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(-1, -6); ctx.quadraticCurveTo(8, -20, 19, -25); ctx.stroke();
+          ctx.strokeStyle = 'rgba(240,240,240,0.75)'; ctx.lineWidth = 0.6; ctx.beginPath(); ctx.moveTo(19, -25); ctx.quadraticCurveTo(22, -10, 21, 6); ctx.stroke();
+          ctx.fillStyle = '#e04030'; ctx.beginPath(); ctx.arc(21, 6, 1.3, 0, 7); ctx.fill();
+        }
         else if (t === 'f') { ctx.fillStyle = '#a57a3a'; ctx.beginPath(); ctx.ellipse(1, 2, 5, 4, 0, 0, 7); ctx.fill(); ctx.fillStyle = '#c94040'; ctx.beginPath(); ctx.arc(-1, 0, 1.6, 0, 7); ctx.arc(2, -0.5, 1.6, 0, 7); ctx.fill(); }
         else if (t === 'b') { ctx.fillStyle = '#7a5530'; ctx.fillRect(0, -8, 2, 12); ctx.fillStyle = '#777'; ctx.fillRect(-3, -10, 8, 4); }
         ctx.restore();
@@ -1515,7 +1520,13 @@
     }
     else if (ev.k === 'boom') { this.fx.push({ k: 'boom', x: ev.x, y: ev.y, t0: t, t1: t + 0.6 }); this.dust(ev.x, ev.y, 0.6, 2); }
     else if (ev.k === 'conv') this.fx.push({ k: 'conv', x: ev.x, y: ev.y, t0: t, t1: t + 1.2 });
-    else if (ev.k === 'mark') this.fx.push({ k: 'mark', x: ev.x, y: ev.y, t0: t, t1: t + 0.6, c: ev.c });
+    else if (ev.k === 'mark' || ev.k === 'tgt' || ev.k === 'ack' || ev.k === 'sel') {
+      // retours d'ordre : dessinés au-dessus du brouillard (voir drawOrders)
+      const o = this.ofx || (this.ofx = []);
+      const dur = ev.k === 'tgt' ? 1.1 : ev.k === 'mark' ? 0.9 : ev.k === 'sel' ? 0.35 : 0.8;
+      o.push(Object.assign({}, ev, { t0: t, t1: t + dur }));
+      if (o.length > 120) o.splice(0, o.length - 120);
+    }
     else if (ev.k === 'tap') this.fx.push({ k: 'tap', x: ev.x, y: ev.y, t0: t, t1: t + 0.32 });
     if (this.fx.length > 400) this.fx.splice(0, this.fx.length - 400);
   };
@@ -1938,6 +1949,7 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.drawFog();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.drawOrders(ui);
     // Fantôme de placement
     if (ui && ui.placing) this.drawGhost(ui);
     // Rectangle de sélection
@@ -2116,6 +2128,7 @@
       this.recHit(e, s, X, Y, zs);
       return;
     }
+    if (e.t === 'fish') { this.drawFish(e, X, Y, zs); return; }
     const d = R.RES_TYPES[e.t];
     const tot = e.t === 'carcass' ? (e.from === 'boar' ? 340 : e.from === 'deer' ? 140 : 100) : (d ? d.amt : 100);
     const frac = Math.max(0, Math.min(1, (e.amt || 0) / tot));
@@ -2123,6 +2136,54 @@
     const rs = resSprite(e.t, (e.v || 0) & 3, step, e.t === 'carcass' ? e.from : '');
     blit(ctx, rs, X, Y, zs);
     this.recHit(e, rs, X, Y, zs);
+  };
+
+  // Banc de poissons : ombres qui tournent sous l'eau, un saut de temps en temps, des ronds dans l'eau
+  RP.drawFish = function (e, X, Y, zs) {
+    const ctx = this.ctx, t = this.t;
+    const frac = Math.max(0, Math.min(1, (e.amt || 0) / 200));
+    const n = Math.max(1, Math.ceil(frac * 4));
+    const ph = hash2(e.id, 3) * 100;
+    // reflet clair qui signale le banc de loin
+    const gl = ctx.createRadialGradient(X, Y, 0, X, Y, 20 * zs);
+    gl.addColorStop(0, 'rgba(210,245,255,' + (0.16 + 0.05 * Math.sin(t * 1.7 + ph)) + ')'); gl.addColorStop(1, 'rgba(210,245,255,0)');
+    ctx.fillStyle = gl; ctx.beginPath(); ctx.ellipse(X, Y, 20 * zs, 10 * zs, 0, 0, 7); ctx.fill();
+    // ronds dans l'eau
+    for (let i = 0; i < 2; i++) {
+      const q = ((t * 0.35 + ph + i * 0.5) % 1);
+      ctx.globalAlpha = 0.35 * (1 - q); ctx.strokeStyle = '#dff4ff'; ctx.lineWidth = Math.max(1, zs * 0.9);
+      ctx.beginPath(); ctx.ellipse(X + (hash2(e.id, i) - 0.5) * 10 * zs, Y + (hash2(i, e.id) - 0.5) * 5 * zs, (3 + q * 13) * zs, (1.5 + q * 6.5) * zs, 0, 0, 7); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < n; i++) {
+      const sp = (0.45 + hash2(e.id, i + 7) * 0.4) * (i % 2 ? -1 : 1);
+      const a = t * sp + ph + i * 2.1;
+      const rx = (6 + i * 3) * zs, ry = rx * 0.5;
+      const fx = X + Math.cos(a) * rx, fy = Y + Math.sin(a) * ry;
+      const dir = Math.atan2(Math.cos(a) * ry * sp, -Math.sin(a) * rx * sp);
+      ctx.save(); ctx.translate(fx, fy); ctx.rotate(dir); ctx.scale(zs, zs * 0.6);
+      ctx.fillStyle = 'rgba(16,40,56,0.55)';
+      ctx.beginPath(); ctx.ellipse(0, 0, 5, 1.9, 0, 0, 7); ctx.fill();
+      const wag = Math.sin(t * 9 + i) * 1.2;
+      ctx.beginPath(); ctx.moveTo(-4, 0); ctx.lineTo(-8, -2 + wag); ctx.lineTo(-8, 2 + wag); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(200,230,240,0.35)'; ctx.beginPath(); ctx.ellipse(1.5, -0.6, 2.2, 0.6, 0, 0, 7); ctx.fill();
+      ctx.restore();
+    }
+    // un poisson saute (environ toutes les 6 s)
+    const cyc = 6 + hash2(e.id, 11) * 4, jq = ((t + ph * 3) % cyc) / 0.7;
+    if (jq < 1) {
+      const dx = (jq - 0.5) * 12 * zs, hgt = Math.sin(jq * Math.PI) * 11 * zs;
+      ctx.save(); ctx.translate(X + dx, Y - hgt - 2 * zs); ctx.rotate((jq - 0.5) * 1.6); ctx.scale(zs, zs);
+      ctx.fillStyle = '#c9d6de'; ctx.beginPath(); ctx.ellipse(0, 0, 4.5, 1.8, 0, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-3.5, 0); ctx.lineTo(-7, -2); ctx.lineTo(-7, 2); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#5e7684'; ctx.fillRect(-2, -1.8, 5, 0.9);
+      ctx.restore();
+      if (jq > 0.85) { ctx.globalAlpha = 0.6; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1, zs); ctx.beginPath(); ctx.ellipse(X + 6 * zs, Y, 5 * zs, 2.4 * zs, 0, 0, 7); ctx.stroke(); ctx.globalAlpha = 1; }
+    }
+    // zone de toucher : tout le banc (sprite invisible, sert seulement à la sélection au doigt)
+    let hs = cached('r:fishhit');
+    if (!hs) hs = store('r:fishhit', genSprite(40, 22, 20, 11, c => { c.fillStyle = '#000'; c.beginPath(); c.ellipse(0, 0, 17, 8.5, 0, 0, 7); c.fill(); }, SC, null));
+    this.recHit(e, hs, X, Y, zs);
   };
 
   RP.drawBldE = function (e, X, Y, zs) {
@@ -2210,7 +2271,7 @@
     const st = e.st;
     if (type === 'villager') {
       if (st === 'build') tool = 'b';
-      else if (e.carry && e.carry.t) { if (st === 'gather') tool = e.carry.t; else if (e.carry.n >= 1) tool = 'c' + e.carry.t; else if (e.carry.n > 0) tool = e.carry.t; }
+      else if (e.carry && e.carry.t) { if (st === 'gather') { tool = e.carry.t; if (tool === 'f') { const c = cmdTarget(e), tg = c && w.ents.get(c.t); if (tg && tg.t === 'fish') tool = 'r'; } } else if (e.carry.n >= 1) tool = 'c' + e.carry.t; else if (e.carry.n > 0) tool = e.carry.t; }
     }
     if (type === 'treb' && !e.packed) type = 'trebU';
     let an = '';
@@ -2323,6 +2384,126 @@
     fx.length = j;
   };
 
+  // ---------- Retour des ordres ----------
+  // Montre clairement qu'un ordre est parti : traits des unités vers la cible, cible qui clignote
+  // avec l'icône de l'action, repère au sol pour un déplacement ; et, tant qu'une unité est
+  // sélectionnée, un trait discret vers ce qu'elle est en train de faire.
+  function cmdTarget(e) {
+    if (e.cmd !== undefined) return e.cmd && e.cmd.t ? e.cmd : null;
+    if (!e.cmdS) return null;
+    const i = e.cmdS.indexOf(':');
+    return i < 0 ? null : { k: e.cmdS.slice(0, i), t: +e.cmdS.slice(i + 1) };
+  }
+  const ORD_COL = { gather: '#ffe27a', build: '#ffe27a', dropat: '#ffe27a', attack: '#ff6a5a', convert: '#fff0a0', heal: '#a8ffb0', gar: '#9ec8ff' };
+  RP.entScreen = function (e) {
+    const x = e.rx != null ? e.rx : e.x, y = e.ry != null ? e.ry : e.y;
+    return this.toScreen(x, y);
+  };
+  RP.dashLine = function (ax, ay, bx, by, col, alpha, phase) {
+    const ctx = this.ctx;
+    ctx.globalAlpha = alpha;
+    ctx.setLineDash([5, 5]); ctx.lineDashOffset = -phase;
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    ctx.strokeStyle = col; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+  };
+  RP.drawOrders = function (ui) {
+    const ctx = this.ctx, w = this.w, t = this.t, z = this.cam.z;
+    // traits permanents (sélection à soi, pas trop nombreuse)
+    if (ui && ui.sel && ui.sel.length && ui.sel.length <= 24) {
+      for (const id of ui.sel) {
+        const e = w.ents.get(id);
+        if (!e || e.k !== 'u' || e.o !== w.me || e.inside) continue;
+        const c = cmdTarget(e); if (!c) continue;
+        const tg = w.ents.get(c.t); if (!tg || tg === e) continue;
+        const [ax, ay] = this.entScreen(e), [bx, by] = this.entScreen(tg);
+        if (Math.hypot(bx - ax, by - ay) < 18 * z) continue; // déjà sur place
+        this.dashLine(ax, ay - 4 * z, bx, by, ORD_COL[c.k] || '#ffffff', 0.38, t * 14);
+      }
+    }
+    const o = this.ofx; if (!o || !o.length) return;
+    let j = 0;
+    for (let i = 0; i < o.length; i++) {
+      const f = o[i];
+      if (t > f.t1) continue;
+      o[j++] = f;
+      const k = (t - f.t0) / (f.t1 - f.t0);
+      if (f.k === 'sel') {
+        // petite onde à la sélection
+        const e = w.ents.get(f.id); if (!e) continue;
+        const [sx, sy] = this.entScreen(e);
+        const r = (e.k === 'b' && B[e.t] ? B[e.t].size * 22 : 14) * z * (1 + k * 0.6);
+        ctx.globalAlpha = 0.8 * (1 - k); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(sx, sy, r, r * 0.5, 0, 0, 7); ctx.stroke(); ctx.globalAlpha = 1;
+      } else if (f.k === 'ack') {
+        // trait de chaque unité vers sa destination + onde à ses pieds
+        const fade = k < 0.6 ? 1 : 1 - (k - 0.6) / 0.4;
+        const tg = f.tid ? w.ents.get(f.tid) : null;
+        const [bx, by] = tg ? this.entScreen(tg) : this.toScreen(f.x, f.y);
+        for (const id of f.ids) {
+          const e = w.ents.get(id); if (!e) continue;
+          const [ax, ay] = this.entScreen(e);
+          this.dashLine(ax, ay - 4 * z, bx, by, f.c, 0.85 * fade, t * 30);
+          if (k < 0.5) {
+            const q = k / 0.5, r = (8 + q * 10) * z;
+            ctx.globalAlpha = 0.9 * (1 - q); ctx.strokeStyle = f.c; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.ellipse(ax, ay, r, r * 0.5, 0, 0, 7); ctx.stroke(); ctx.globalAlpha = 1;
+          }
+        }
+      } else if (f.k === 'mark') {
+        // repère de déplacement : deux anneaux qui se resserrent et une flèche qui se pose
+        const [sx, sy] = this.toScreen(f.x, f.y);
+        const zz = Math.max(0.7, z), a = 1 - Math.max(0, k - 0.5) * 2;
+        ctx.globalAlpha = a; ctx.lineWidth = 2.2;
+        for (let r = 0; r < 2; r++) {
+          const q = Math.min(1, k * 1.8 + r * 0.25);
+          const rx = (20 - q * 12) * zz, ry = rx * 0.5;
+          ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 4; ctx.beginPath(); ctx.ellipse(sx, sy, rx, ry, 0, 0, 7); ctx.stroke();
+          ctx.strokeStyle = f.c || '#7cff7c'; ctx.lineWidth = 2; ctx.stroke();
+        }
+        const drop = Math.max(0, 1 - k * 3) * 14 * zz, ah = 9 * zz;
+        ctx.fillStyle = f.c || '#7cff7c'; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(sx, sy - 3 * zz - drop); ctx.lineTo(sx - ah * 0.6, sy - 3 * zz - ah - drop); ctx.lineTo(sx + ah * 0.6, sy - 3 * zz - ah - drop); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.globalAlpha = 1;
+      } else if (f.k === 'tgt') {
+        // la cible clignote deux fois et affiche l'action
+        const e = w.ents.get(f.id);
+        const [sx, sy] = e ? this.entScreen(e) : this.toScreen(f.x, f.y);
+        const h = e && e.k === 'b' && B[e.t] ? B[e.t].size / 2 : 0.55;
+        const pulse = 0.5 + 0.5 * Math.cos(k * Math.PI * 4);
+        const a = (1 - k * 0.7) * (0.45 + 0.55 * pulse);
+        const grow = 1 + (1 - pulse) * 0.12;
+        ctx.globalAlpha = a;
+        ctx.beginPath();
+        for (let q = 0; q < 4; q++) {
+          const dx = (q === 1 || q === 2 ? h : -h) * grow, dy = (q >= 2 ? h : -h) * grow;
+          const px = sx + (dx - dy) * 32 * z, py = sy + (dx + dy) * 16 * z;
+          if (q) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 5; ctx.stroke();
+        ctx.strokeStyle = f.c; ctx.lineWidth = 2.6; ctx.stroke();
+        ctx.globalAlpha = 0.14 * a; ctx.fillStyle = f.c; ctx.fill();
+        ctx.globalAlpha = 1;
+        if (f.ic) {
+          const lift = (e && e.k === 'b' && B[e.t] ? B[e.t].size * 22 : e && e.t === 'tree' ? 46 : 26) * z;
+          const fs = Math.round(Math.max(16, 20 * Math.min(1.3, z)));
+          const bob = k < 0.25 ? (1 - k / 0.25) * 10 : 0;
+          const ia = k > 0.75 ? (1 - k) / 0.25 : 1;
+          const ix = sx, iy = sy - lift - 8 - bob;
+          ctx.globalAlpha = ia;
+          ctx.fillStyle = 'rgba(20,16,12,0.78)'; ctx.strokeStyle = f.c; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(ix, iy, fs * 0.72, 0, 7); ctx.fill(); ctx.stroke();
+          ctx.font = fs + 'px system-ui,"Apple Color Emoji","Segoe UI Emoji",sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#fff'; ctx.fillText(f.ic, ix, iy + 1);
+          ctx.globalAlpha = 1; ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+        }
+      }
+    }
+    o.length = j;
+  };
+
   RP.drawGrid = function (ui, minX, maxX, minY, maxY) {
     void ui; void minX; void maxX; void minY; void maxY;
   };
@@ -2381,6 +2562,7 @@
       if (e.t === 'tree') { d[o] = 31; d[o + 1] = 74; d[o + 2] = 28; }
       else if (e.t === 'gold') { d[o] = 242; d[o + 1] = 200; d[o + 2] = 49; }
       else if (e.t === 'stone') { d[o] = 200; d[o + 1] = 200; d[o + 2] = 200; }
+      else if (e.t === 'fish') { d[o] = 170; d[o + 1] = 230; d[o + 2] = 255; }
       else { d[o] = 200; d[o + 1] = 74; d[o + 2] = 106; }
     }
     this.miniSt.getContext('2d').putImageData(this.miniStImg, 0, 0);
