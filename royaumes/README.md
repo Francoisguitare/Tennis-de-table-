@@ -45,6 +45,6 @@ Dans le dépôt : Settings → Pages → « Deploy from a branch », choisir la 
 ## Tests
 
 ```
-node tests/scenarios.js        # 98 vérifications du moteur + fuzz de commandes réseau (QUICK=1 : sans les longues parties IA)
+node tests/scenarios.js        # 96 vérifications du moteur + fuzz de commandes réseau (QUICK=1 : sans les longues parties IA)
 node tests/sim-test.js 1,2,3 30 2   # parties IA contre IA (graines, minutes, joueurs)
 ```
