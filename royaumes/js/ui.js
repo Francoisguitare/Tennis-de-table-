@@ -15,11 +15,18 @@
   const bShort = t => B[t].short || SHORT[t] || B[t].name;
   const uName = (p, t) => (R.unitStat && p ? R.unitStat(p, t).name : U[t].name);
 
+  // icônes : refaites quand leur planche arrive (art.js)
   const iconCache = new Map();
+  let iconGen = 0;
+  if (R.art) R.art.onChange(name => { if (!name || name === 'icons') { iconCache.clear(); iconGen++; } });
   function iconURL(kind, type, ci) {
     const k = kind + ':' + type + ':' + ci;
     let u = iconCache.get(k);
-    if (!u) { u = R.iconCanvas(kind, type, ci, 44).toDataURL(); iconCache.set(k, u); }
+    if (!u) {
+      try { u = R.iconCanvas(kind, type, ci, 44).toDataURL(); }
+      catch (e) { u = R.iconCanvas(kind, type, ci, 44, true).toDataURL(); }      // images illisibles (jeu ouvert depuis un fichier) : dessin simple
+      iconCache.set(k, u);
+    }
     return u;
   }
   const fmtN = n => { n = Math.round(n); return n >= 1000 ? (n % 1000 ? (n / 1000).toFixed(1).replace('.', ',') : n / 1000) + 'k' : String(n); };
@@ -66,7 +73,7 @@
     this.placing = null; this.mode = null; this.box = null;
     this.pings = []; this.page = 'eco';
     this.bellOn = false;
-    this.lastSig = ''; this.lastInfoSig = '';
+    this.lastSig = ''; this.lastInfoSig = ''; this.iconGen = iconGen; this.iconT = 0;
     this.ptrs = new Map();
     this.lastTap = { t: 0, id: 0 };
     this.formation = true;      // déplacement de groupe en rangs (sinon : chacun au plus court, f:0)
@@ -1031,7 +1038,7 @@
       const owner = e.o >= 0 && w.players[e.o] ? w.players[e.o] : null;
       const name = e.k === 'u' ? (U[e.t].animal ? U[e.t].name : R.unitStat(owner, e.t).name) : e.k === 'b' ? B[e.t].name : R.RES_LABEL[e.t];
       const ci = owner ? owner.color : 0;
-      const icon = e.k === 'r' ? iconURL('r', e.t, 0) : iconURL(e.k, e.t, ci);
+      const icon = e.k === 'r' ? iconURL('r', e.t + (e.from === 'boar' || e.from === 'deer' ? '.' + e.from : ''), 0) : iconURL(e.k, e.t, ci);
       const hpTxt = e.k === 'r' ? '' : Math.ceil(e.hp) + '/' + Math.ceil(e.mhp);
       let q = '';
       if (e.k === 'b' && e.o === me && e.q && e.q.length) {
@@ -1451,7 +1458,13 @@
       if (q >= 1) this.glide = null;
     }
     this.refreshT -= dt;
-    if (this.refreshT <= 0) { this.refreshT = 0.2; this.refresh(false); this.agePings(); this.idleWatch(); }
+    if (this.refreshT <= 0) {
+      this.refreshT = 0.2;
+      // nouvelles images : icônes refaites, au plus une fois par seconde
+      const nu = this.iconGen !== iconGen && (this.iconT -= 0.2) <= 0;
+      if (nu) { this.iconGen = iconGen; this.iconT = 1; }
+      this.refresh(nu); this.agePings(); this.idleWatch();
+    }
     this.hoverT -= dt;
     if (this.hoverDirty && this.hoverT <= 0) { this.hoverDirty = false; this.hoverT = 0.06; this.updHover(); }
     const c = this.r.cam, sp = 700 * dt / c.z;

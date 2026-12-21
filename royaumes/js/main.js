@@ -530,7 +530,7 @@
       try {
         const now = performance.now();
         acc += Math.min(2000, now - last); last = now;
-        if (A.paused) { acc = 0; return; }
+        if (A.paused || (A.artWait && A.mode === 'solo')) { acc = 0; return; }
         let steps = 0; const ev = [];
         while (acc >= 100 && steps < 20) {
           g.step();
@@ -573,6 +573,23 @@
     if (document.visibilityState === 'hidden' && A.running && !A.ended && !A.spectating && !A.paused) openPause();
   });
 
+  // Tout premier lancement : les images arrivent encore. On patiente quelques secondes (en solo, la partie attend aussi) ;
+  // au-delà, ou sur demande, le jeu démarre avec des dessins simples et bascule tout seul dès que les images sont là.
+  function waitArt() {
+    const a = R.art, end = () => { clearInterval(A.artT); A.artWait = false; ovl('ovl-load', false); };
+    end();
+    if (!a || a.on || a.core >= 1) return;
+    const lim = performance.now() + (A.mode === 'solo' ? 20000 : 7000);
+    const tick = () => {
+      if (a.on || a.core >= 1 || a.failed || !A.running || performance.now() > lim) { end(); return; }
+      const q = Math.round(a.core * 100);
+      $('load-bar').firstElementChild.style.width = q + '%'; $('load-bar').lastElementChild.textContent = q + ' %';
+    };
+    A.artWait = true; ovl('ovl-load', true);
+    $('b-load-skip').onclick = end;
+    A.artT = setInterval(tick, 120); tick();
+  }
+
   function enterGame() {
     show('game');
     A.running = true; A.ended = false;
@@ -600,6 +617,7 @@
     clearTimeout(A.rotT);
     if (!store.get('rotateOk', '')) { $('rotate').classList.remove('hidden'); A.rotT = setTimeout(() => $('rotate').classList.add('hidden'), 8000); }
     else $('rotate').classList.add('hidden');
+    waitArt();
     // boucle d'affichage
     let last = performance.now();
     cancelAnimationFrame(A.raf);

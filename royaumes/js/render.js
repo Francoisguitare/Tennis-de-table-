@@ -1,4 +1,6 @@
-/* Royaumes — rendu isométrique sur canvas 2D (graphismes procéduraux, mis en cache).
+/* Royaumes — rendu isométrique sur canvas 2D.
+   Les images viennent de modèles 3D pré-calculés (art.js, terrain.js, dossier art/) ; les dessins
+   vectoriels de ce fichier servent de repli tant qu'elles ne sont pas chargées.
    Principes de performance :
    - le terrain (et le brouillard) est découpé en tuiles écran de 256 px physiques, rendues une fois
      par niveau de zoom puis simplement recopiées 1:1 à chaque image ;
@@ -8,6 +10,7 @@
 (function (R) {
   'use strict';
   const U = R.UNITS, B = R.BLDS;
+  const AR = R.art || { on: false, frame: function () { /* rien */ }, onChange: function () { /* rien */ }, meta: () => null, unit: () => null };
   const TW = 64, TH = 32;
   const CS = 256;           // côté des tuiles écran du cache de terrain (px physiques)
   const BG = '#0b0d10';
@@ -968,6 +971,13 @@
         for (let i = 0; i < nb; i++) { ctx.fillStyle = '#b8243e'; ctx.beginPath(); ctx.arc(bp[i][0], bp[i][1], 1.9, 0, 7); ctx.fill(); ctx.fillStyle = '#ff9aa8'; ctx.fillRect(bp[i][0] - 1, bp[i][1] - 1.2, 0.9, 0.9); }
         break;
       }
+      case 'fish': {          // icône seulement : sur la carte, voir drawFish
+        ctx.fillStyle = '#4f6875'; ctx.beginPath(); ctx.ellipse(0, -8, 15, 6, 0, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(-12, -8); ctx.lineTo(-22, -15); ctx.lineTo(-19, -8); ctx.lineTo(-22, -1); ctx.closePath(); ctx.moveTo(-3, -13); ctx.lineTo(4, -18); ctx.lineTo(6, -13); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#c9d6de'; ctx.beginPath(); ctx.ellipse(1, -7, 13.5, 4.6, 0, 0, Math.PI); ctx.fill();
+        ctx.fillStyle = '#10181c'; ctx.beginPath(); ctx.arc(9.5, -9.5, 1.2, 0, 7); ctx.fill();
+        break;
+      }
       case 'carcass': {
         ctx.fillStyle = 'rgba(90,20,15,0.35)'; ctx.beginPath(); ctx.ellipse(1, -0.5, 11, 4, 0, 0, 7); ctx.fill();
         const s = 0.6 + frac * 0.4, boar = from === 'boar', deer = from === 'deer' || boar;
@@ -1019,6 +1029,7 @@
   const lastSpr = new Map();  // clé -> dernier sprite généré (repli pendant un changement d'échelle)
   let genDeadline = Infinity; // budget de génération par image
   let FRAME = 0;              // numéro d'image (LRU des sprites)
+  let LATE = 0;               // sprites remis à l'image suivante faute de temps
   let scratch = null, scratch2 = null;
   function useTier(sc) {
     let t = tiers.get(sc);
@@ -1041,8 +1052,8 @@
     return x;
   }
   const OUT4 = [[-1, 0], [1, 0], [0, -1], [0, 1]];
-  // dessine fn à l'échelle sc, ajoute un contour éventuel et recadre sur les pixels visibles
-  function genSprite(w, h, ax, ay, fn, sc, outline) {
+  // dessine fn à l'échelle sc, ajoute un contour éventuel et recadre sur les pixels visibles ; soft : toile qui sera relue (icône)
+  function genSprite(w, h, ax, ay, fn, sc, outline, soft) {
     const pad = 2;
     const W = Math.ceil(w * sc) + pad * 2, H = Math.ceil(h * sc) + pad * 2;
     const x = scratchCtx(0, W, H);
@@ -1069,9 +1080,11 @@
       }
     } else { y0 = 0; y1 = 0; x0 = 0; x1 = 0; }
     const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
-    const c = mk(cw, ch);
-    c.getContext('2d').drawImage(src, x0, y0, cw, ch, 0, 0, cw, ch);
-    return { c, sc, ox: x0 - pad - ax * sc, oy: y0 - pad - ay * sc, cw, ch };
+    const c = mk(cw, ch), m = new Uint8Array(cw * ch);
+    c.getContext('2d', soft ? { willReadFrequently: true } : undefined).drawImage(src, x0, y0, cw, ch, 0, 0, cw, ch);
+    // pixels opaques, pour le toucher (les ombres portées n'en font pas partie)
+    for (let yy = 0, i = 0; yy < ch; yy++) for (let xx = 0, r = (y0 + yy) * W + x0; xx < cw; xx++) m[i++] = (d[r + xx] >>> 24) > 200 ? 1 : 0;
+    return { c, sc, ox: x0 - pad - ax * sc, oy: y0 - pad - ay * sc, cw, ch, hit: { d: m, w: cw, x: 0, y: 0, k: 1 } };
   }
   function store(key, s) { s.u = FRAME; tier.m.set(key, s); tier.px += s.cw * s.ch; lastSpr.set(key, s); return s; }
   // plafond mémoire : on retire les sprites inutilisés depuis ~2 s (le plafond iOS de la mémoire canvas est bas)
@@ -1083,7 +1096,7 @@
   function cached(key, alt) {
     const s = tier.m.get(key);
     if (s) { s.u = FRAME; return s; }
-    if (now() > genDeadline) return lastSpr.get(key) || (alt ? tier.m.get(alt) || lastSpr.get(alt) : null) || null;
+    if (now() > genDeadline) { const l = lastSpr.get(key) || (alt ? tier.m.get(alt) || lastSpr.get(alt) : null); if (l) { LATE++; return l; } }
     return null;
   }
   const OUTB = 'rgba(28,20,10,0.5)', OUTU = 'rgba(18,12,6,0.62)', OUTT = 'rgba(12,28,8,0.45)';
@@ -1093,10 +1106,17 @@
     const col = R.COLORS[ci] || R.COLORS[0];
     return { w, h, ax: s * TW / 2 + 25, ay: h - s * TH / 2 - 12, fn: ctx => drawBld(ctx, type, col, vk, icon), out: OUTB };
   }
+  // variante de l'image selon ce qui entoure le bâtiment (murs, portes) ou son état (champ)
+  function bldVar(type, vk) {
+    if (type === 'wall' || type === 'palisade' || type === 'farm' || type === 'house') return vk;
+    if (type === 'gate' || type === 'pgate') return (vk & 10) || !(vk & 5) ? 1 : 0;
+    return 0;
+  }
   function bldSprite(type, ci, vk) {
     const key = 'b:' + type + ':' + ci + ':' + vk;
     const s = cached(key);
     if (s) return s;
+    if (AR.on) { const a = AR.sprite(type + '.' + bldVar(type, vk), SC, AR.dye(ci)); if (a) return store(key, a); }
     const sp = bldSpec(type, ci, vk, false);
     return store(key, genSprite(sp.w, sp.h, sp.ax, sp.ay, sp.fn, SC, sp.out));
   }
@@ -1120,12 +1140,17 @@
     const s = cached(key);
     if (s) return s;
     const sc = [0.86, 1, 1.14][si];
+    if (AR.on) {
+      const a = felled ? AR.sprite('felled' + fam + '.' + (vi & 1), SC) : AR.sprite('tree' + fam + '.' + vi, SC * sc);
+      if (a) { a.sc = SC; a.tree = true; return store(key, a); }
+    }
     return store(key, genSprite(90, 110, 40, 92, ctx => drawTree(ctx, fam, vi, sc, felled), SC, OUTT));
   }
   function resSprite(type, v, step, from) {
     const key = 'r:' + type + ':' + v + ':' + step + ':' + (from || '');
     const s = cached(key);
     if (s) return s;
+    if (AR.on) { const a = AR.sprite(type + '.' + v % 3 + '.' + step, SC); if (a) return store(key, a); }
     return store(key, genSprite(60, 50, 30, 30, ctx => drawRes(ctx, type, v, step / 4, from), SC, OUTB));
   }
   function miscSprite(key, w, h, ax, ay, fn, out) {
@@ -1133,20 +1158,19 @@
     if (s) return s;
     return store(key, genSprite(w, h, ax, ay, fn, SC, out));
   }
+  // pièce sans variante de couleur (chantier, ruines, ailes du moulin…) ; null si l'image n'est pas là
+  function artSprite(name, dye) {
+    if (!AR.on) return null;
+    const key = 'a:' + name + (dye || ''), s = cached(key);
+    if (s) return s;
+    const a = AR.sprite(name, SC, dye);
+    return a ? store(key, a) : null;
+  }
   // copie d'un sprite en px physiques ; X,Y = ancre
   function blit(ctx, s, X, Y, zs) {
     if (s.sc === zs) ctx.drawImage(s.c, Math.round(X + s.ox), Math.round(Y + s.oy));
     else { const f = zs / s.sc; ctx.drawImage(s.c, X + s.ox * f, Y + s.oy * f, s.cw * f, s.ch * f); }
   }
-  function silOf(s, col) {
-    if (!s.sil) {
-      const c = mk(s.cw, s.ch), x = c.getContext('2d');
-      x.drawImage(s.c, 0, 0); x.globalCompositeOperation = 'source-in'; x.fillStyle = col; x.fillRect(0, 0, s.cw, s.ch);
-      s.sil = c;
-    }
-    return s.sil;
-  }
-
   // ---------- Bruit pour le terrain ----------
   function lattice(N, f, rnd) {
     const n = Math.ceil(N * f) + 4, a = new Float32Array(n * n);
@@ -1189,6 +1213,12 @@
   const BIG = { scout: 1, knight: 1, ram: 1, mangonel: 1, treb: 1 };
   // hauteur approximative des toits (feu, barres de vie)
   const BH = { tc: 80, house: 28, lumber: 22, mine: 20, mill: 36, farm: 0, barracks: 40, archery: 30, stable: 28, smith: 30, market: 26, tower: 60, palisade: 20, pgate: 24, wall: 24, gate: 30, monastery: 40, siege: 32, castle: 60, wonder: 90 };
+  // hauteur visible (px monde au-dessus du centre) : barres de vie, flammes
+  function bodyTop(type) {
+    if (AR.on && AR.meta(type + '.0')) return AR.height(type + '.0');
+    return (BH[type] != null ? BH[type] : 30) + (B[type] ? B[type].size : 1) * 16;
+  }
+  const UH = { scout: 48, knight: 56, ram: 46, mangonel: 42, treb: 46, sheep: 22, deer: 38, boar: 26 };
   const SMK = 180;
 
   // ---------- Qualité graphique (Auto / Élevée / Économie) ----------
@@ -1203,6 +1233,17 @@
     try { localStorage.setItem(GFX_KEY, gfxMode); } catch (e) { /* stockage indisponible */ }
     if (curR) curR.applyGfx(true);
   };
+
+  // nouvelles images disponibles : on refait ce qui en dépend
+  function clearSprites() { for (const t of Array.from(tiers.values())) dropTier(t); lastSpr.clear(); useTier(SC); }
+  AR.onChange(name => {
+    if (!name) clearSprites();
+    else {
+      const kind = name.slice(0, 2) === 'u-' ? 'u:' : 'b:';
+      for (const t of tiers.values()) for (const [k, q] of t.m) if (!q.art && (k.slice(0, 2) === kind || k.slice(0, 2) === 'a:' || k.slice(0, 3) === 'fnd' || k.slice(0, 3) === 'sca' || k.slice(0, 3) === 'rub')) { t.m.delete(k); t.px -= q.cw * q.ch; if (lastSpr.get(k) === q) lastSpr.delete(k); }
+    }
+    if (!name && curR && curR.w) { curR.buildTerrain(); curR.tT = null; curR.tP = null; }
+  });
 
   // ---------- Rendu principal ----------
   function Renderer(canvas, mini) {
@@ -1221,7 +1262,7 @@
     this._ft = new Float32Array(90); this._fti = 0; this._ftn = 0; this._resT = 0; this._downT = -99; this._upT = 0; this._lockUp = false;
     this._list = []; this._frame = 0; this._zsLast = -1; this._zsT = 0; this._started = false; this._gcT = 0;
     this.smk = new Float32Array(SMK * 7); this.nSmk = 0;
-    this._occ = []; this._nOcc = 0; this._mine = []; this._nMine = 0; this._cells = []; this._hit = []; this._nHit = 0;
+    this._occ = []; this._nOcc = 0; this._mine = []; this._nMine = 0; this._cells = []; this._hid = []; this._cut = []; this._silH = 0; this._silT = -1e9; this._silF = 0; this._silZ = 1; this._silGo = false; this._ema = 0.016; this._nHid = 0; this._hit = []; this._nHit = 0;
     this.tT = null; this.tP = null;
     this._tb = new Int32Array(4);
     this.applyGfx(false);
@@ -1264,7 +1305,8 @@
   };
 
   RP.setWorld = function (w) {
-    this.w = w;
+    this.w = w; this._nHid = 0; this._silT = -1e9;
+    this._warm = new Set(); this._warmQ = []; this._warmT = 0;
     const N = w.N;
     this.vis = new Uint8Array(N * N);
     this.visPrev = null; this._fogBuilt = false;
@@ -1274,12 +1316,22 @@
     this.tT = null; this.tP = null;
     this.visT = 0; this.miniT = 0; this.miniSt = null;
     this.wallG = new Int32Array(N * N); this._wsum = -1; this._wcnt = -1;
+    this._shG = new Int32Array(N * N * 9);
+    this.treeG = null; this.treeT = 0;
     const rev = w.reveal || 'normal';
     if (rev !== 'normal') this.vis.fill(2);
     this.reveal = rev;
   };
 
   RP.buildTerrain = function () {
+    this.gl = null;
+    if (AR.on) {
+      const L = R.terrain.build(this.w, { lattice, vn, chamfer, mk });
+      this.gl = L; this.terr = L.terr; this.terrS = L.terrS; this.wDist = L.dw;
+      this.miniTerrain(L.dw, L.F, 0.55);
+      this.syncTrees();
+      return;
+    }
     const w = this.w, N = w.N, T = w.T;
     const S = Math.max(6, Math.min(12, Math.round(1000 / N)));
     const M = N * S;
@@ -1395,17 +1447,53 @@
     }
     cx.putImageData(img, 0, 0);
     this.terr = c; this.terrS = S;
-    // version minicarte (1 px / tuile)
+    this.miniTerrain(dw, F, 0.4);
+  };
+  // version minicarte (1 px / tuile)
+  RP.miniTerrain = function (dw, F, lim) {
+    const N = this.w.N, T = this.w.T;
     const base = [[86, 140, 58], [52, 110, 170], [206, 190, 132], [150, 125, 80]];
     const m = mk(N, N), mx = m.getContext('2d'), mi = mx.createImageData(N, N);
     for (let i = 0; i < N * N; i++) {
       let b = base[T[i]] || base[0];
       if (T[i] === 1) b = dw[i] <= 1.5 ? [72, 150, 170] : dw[i] <= 3 ? [48, 108, 165] : [34, 84, 145];
-      else if (T[i] === 0 && F[i] > 0.4) b = [62, 112, 46];
+      else if (T[i] === 0 && F[i] > lim) b = [62, 112, 46];
       mi.data[i * 4] = b[0]; mi.data[i * 4 + 1] = b[1]; mi.data[i * 4 + 2] = b[2]; mi.data[i * 4 + 3] = 255;
     }
     mx.putImageData(mi, 0, 0);
     this.terrMini = m; this.terrMiniData = mi;
+  };
+
+  // Arbres debout, par tuile : leurs ombres sont incrustées dans le sol, à refaire quand un arbre tombe.
+  RP.treeLook = function (e) {
+    const h = hash2(e.id, 77);
+    e._tf = h < 0.45 ? 0 : h < 0.8 ? 1 : 2;
+    e._tv = (hash2(e.id, 5) * 4) | 0;
+    e._ts = (hash2(e.id, 9) * 3) | 0;
+    const jx = (hash2(e.id, 1) - 0.5) * 0.35, jy = (hash2(e.id, 2) - 0.5) * 0.35;
+    e._jX = (jx - jy) * 32; e._jY = (jx + jy) * 16;
+  };
+  RP.syncTrees = function () {
+    const w = this.w, N = w.N, old = this.treeG, g = this._treeB && this._treeB.length === N * N ? this._treeB : new Array(N * N);
+    g.fill(null);
+    for (const e of w.ents.values()) {
+      if (e.k !== 'r' || e.t !== 'tree' || (e.amt != null && e.amt < 99.5)) continue;
+      const x = e.x | 0, y = e.y | 0; if (x < 0 || y < 0 || x >= N || y >= N) continue;
+      if (e._tv === undefined) this.treeLook(e);
+      g[y * N + x] = e;
+    }
+    this.treeG = g; this._treeB = old;
+    if (!old) return;
+    for (let i = 0; i < N * N; i++) if (old[i] !== g[i] && (!old[i] || !g[i] || old[i].id !== g[i].id)) this.dirtyChunks((i % N) + 0.5, ((i / N) | 0) + 0.5, -40, -50, 110, 30);
+  };
+  // tuiles écran à recomposer autour d'un point de la carte (marges en px monde)
+  RP.dirtyChunks = function (x, y, l, t, r, b) {
+    const ix = (x - y) * 32, iy = (x + y) * 16;
+    for (const T of [this.tT, this.tP]) {
+      if (!T) continue;
+      const k = T.zs / CS;
+      for (let cy = Math.floor((iy + t) * k); cy <= Math.floor((iy + b) * k); cy++) for (let cx = Math.floor((ix + l) * k); cx <= Math.floor((ix + r) * k); cx++) { const c = T.m.get(ckey(cx, cy)); if (c) c.dirty = true; }
+    }
   };
 
   // monde -> écran
@@ -1547,7 +1635,8 @@
   RP.drawSmoke = function (dt) {
     const n0 = this.nSmk; if (!n0) return;
     const a = this.smk, ctx = this.ctx, zs = this.zs, ox = this.ox, oy = this.oy, Wp = this.cv.width, Hp = this.cv.height;
-    const sp = [miscSprite('fx:puff:0', 24, 24, 12, 12, x => drawPuff(x, 0)), miscSprite('fx:puff:1', 24, 24, 12, 12, x => drawPuff(x, 1)), miscSprite('fx:puff:2', 24, 24, 12, 12, x => drawPuff(x, 2))];
+    const sp = this._pf || (this._pf = []);
+    for (let k = 0; k < 3; k++) sp[k] = artSprite('puff.' + k) || miscSprite('fx:puff:' + k, 24, 24, 12, 12, x => drawPuff(x, k));
     let n = n0;
     for (let i = 0; i < n; i++) {
       const o = i * 7;
@@ -1595,6 +1684,7 @@
       }
       if (l === 4 || r === 4 || t === 4 || bt === 4) return { c: null, u: this._frame };
     }
+    if (this.gl) { const q = R.terrain.chunk(this, zs, cx, cy, b); q.u = this._frame; return q; }
     const c = mk(CS, CS), x = c.getContext('2d', { alpha: false });
     x.fillStyle = BG; x.fillRect(0, 0, CS, CS);
     const k = zs / this.terrS;
@@ -1702,28 +1792,76 @@
       }
       if (!todo) { this.tT = this.tP; this.tP = null; }
     }
-    const T = this.tT, r = this.chunkRange(T.zs);
-    let miss = 0;
+    const T = this.tT, r = this.chunkRange(T.zs), first = !this._started, lim = now() + 4, least = this._ema > 0.024 ? 1 : 2;
+    // 1) tuiles manquantes : une ou deux par image au moins, puis selon le temps ; le reste s'affiche en basse définition
+    let miss = 0, made = 0, wx0 = 1e9, wy0 = 1e9, wx1 = -1e9, wy1 = -1e9;
     for (let cy = r.cy0; cy <= r.cy1; cy++) for (let cx = r.cx0; cx <= r.cx1; cx++) {
       const k = ckey(cx, cy);
       let ch = T.m.get(k);
+      if (!ch && r.f === 1 && (first || made < least || now() < lim)) { ch = this.buildChunk(T, cx, cy); T.m.set(k, ch); made++; }
+      else if (ch && ch.dirty && ch.c && r.f === 1 && made < least) { ch = this.buildChunk(T, cx, cy); T.m.set(k, ch); made++; }
+      if (!ch) { miss++; continue; }
+      ch.u = fr;
+      if (ch.w) { if (cx < wx0) wx0 = cx; if (cx > wx1) wx1 = cx; if (cy < wy0) wy0 = cy; if (cy > wy1) wy1 = cy; }
+    }
+    // 2) eau animée, visible au travers des tuiles de rivage et de mer
+    if (wx1 >= wx0) this.drawSea(T, r, wx0, wy0, wx1, wy1);
+    // 3) recopie
+    for (let cy = r.cy0; cy <= r.cy1; cy++) for (let cx = r.cx0; cx <= r.cx1; cx++) {
+      const ch = T.m.get(ckey(cx, cy)); if (!ch) continue;
       if (r.f === 1) {
-        if (!ch) { ch = this.buildChunk(T, cx, cy); T.m.set(k, ch); }
-        ch.u = fr;
         const X = cx * CS + r.offX, Y = cy * CS + r.offY;
         if (ch.c) ctx.drawImage(ch.c, X, Y); else { ctx.fillStyle = BG; ctx.fillRect(X, Y, CS, CS); }
       } else {
         const X0 = Math.floor(cx * r.S + r.offX), Y0 = Math.floor(cy * r.S + r.offY), X1 = Math.floor((cx + 1) * r.S + r.offX), Y1 = Math.floor((cy + 1) * r.S + r.offY);
-        if (!ch) { miss++; continue; }
-        ch.u = fr;
         if (ch.c) ctx.drawImage(ch.c, X0, Y0, X1 - X0 + 1, Y1 - Y0 + 1); else { ctx.fillStyle = BG; ctx.fillRect(X0, Y0, X1 - X0 + 1, Y1 - Y0 + 1); }
       }
     }
     if (miss) this.directMissing(T.m, r, this.terr, zs / this.terrS, true);
-    const vc = (r.cx1 - r.cx0 + 1) * (r.cy1 - r.cy0 + 1);
-    this._chMax = Math.max(84, vc * 2); this._chKeep = Math.max(64, Math.ceil(vc * 1.5));
+    this._ring = !miss && !made && r.f === 1 && !this.tP;
+    const vc = (r.cx1 - r.cx0 + 3) * (r.cy1 - r.cy0 + 3);
+    this._chMax = Math.max(72, Math.round(vc * 1.6)); this._chKeep = Math.max(56, Math.ceil(vc * 1.25));
     evict(T.m, this._chMax, this._chKeep);
     if (this.tP) evict(this.tP.m, this._chMax, this._chKeep);
+  };
+  // couleurs préparées d'avance pour toutes les unités présentes sur la carte, même hors de l'écran (une planche légère
+  // par image libre) : une armée qui arrive a tout de suite les couleurs de son camp, puis gagne en netteté
+  RP.warmUnits = function () {
+    if (!AR.on) return false;
+    const w = this.w, t = now();
+    if (t > this._warmT) {
+      this._warmT = t + 1000;
+      for (const e of w.ents.values()) {
+        if (e.k !== 'u' || e.o < 0 || !w.players[e.o]) continue;
+        const type = e.t === 'treb' && !e.packed ? 'trebU' : e.t, ci = w.players[e.o].color, k = type + ci, u = AR.unit(type);
+        if (u && u.img && u.team && !this._warm.has(k)) { this._warm.add(k); this._warmQ.push([type, ci]); }
+      }
+    }
+    const q = this._warmQ.pop();
+    if (!q || AR.memory().atlas > 14e6) return false;
+    AR.atlas(q[0], q[1], true, true);
+    return true;
+  };
+  // une tuile d'avance par image autour de l'écran, quand il reste du temps : le défilement ne provoque pas d'à-coup
+  RP.prefetch = function () {
+    const T = this.tT, r = this.chunkRange(T.zs), fr = this._frame;
+    for (let cy = r.cy0 - 1; cy <= r.cy1 + 1; cy++) for (let cx = r.cx0 - 1; cx <= r.cx1 + 1; cx++) {
+      const k = ckey(cx, cy), ch = T.m.get(k);
+      if (!ch) { T.m.set(k, this.buildChunk(T, cx, cy)); return; }
+      ch.u = fr;
+    }
+  };
+  // carreaux d'eau sous la zone qui en contient (bornes en tuiles écran)
+  RP.drawSea = function (T, r, x0, y0, x1, y1) {
+    const ctx = this.ctx, c = AR.water(T.zs, this.t, this.eco), f = r.S / CS * T.zs / Math.min(T.zs, 2), tw = c.width * f, th = c.height * f;
+    const X0 = Math.max(0, x0 * r.S + r.offX), Y0 = Math.max(0, y0 * r.S + r.offY), X1 = Math.min(this.cv.width, (x1 + 1) * r.S + r.offX), Y1 = Math.min(this.cv.height, (y1 + 1) * r.S + r.offY);
+    for (let j = Math.floor((Y0 - r.offY) / th); j * th + r.offY < Y1; j++) for (let i = Math.floor((X0 - r.offX) / tw); i * tw + r.offX < X1; i++) {
+      const X = i * tw + r.offX, Y = j * th + r.offY;
+      if (f === 1) {
+        const a = Math.max(0, X0 - X), b = Math.max(0, Y0 - Y), w = Math.min(tw, X1 - X) - a, h = Math.min(th, Y1 - Y) - b;
+        if (w > 0 && h > 0) ctx.drawImage(c, a, b, w, h, X + a, Y + b, w, h);
+      } else ctx.drawImage(c, X, Y, tw + 1, th + 1);
+    }
   };
   // pendant un pinch : dessin direct (transformé) de la texture, limité aux tuiles absentes du palier affiché
   RP.directMissing = function (m, r, img, k, bg) {
@@ -1829,14 +1967,14 @@
   // ---------- Dessin ----------
   RP.draw = function (dt, ui) {
     const w = this.w; if (!w) return;
-    this.t += dt;
+    this.t += dt; this._ema += (Math.min(dt, 0.1) - this._ema) * 0.1;
     if (this.autoRes) this.autoScale(dt);
     const ctx = this.ctx, cam = this.cam, z = cam.z, dpr = this.dpr, zs = z * dpr;
     const Wp = this.cv.width, Hp = this.cv.height;
     this.zs = zs;
     const t0 = now();
-    FRAME++;
-    genDeadline = this._started ? t0 + 4 : Infinity;
+    FRAME++; AR.frame(); LATE = 0;
+    genDeadline = Infinity;
     if (zs !== this._zsLast) { this._zsLast = zs; this._zsT = this.t; }
     const stable = !this._started || this.t - this._zsT > 0.15;
     if (stable && SC !== zs) {
@@ -1858,11 +1996,12 @@
       }
     }
     this.visT -= dt;
-    if (this.visT <= 0) { this.updateVis(); this.visT = 0.25; }
+    if (this.visT <= 0) { this.updateVis(); if (this.gl) this.syncTrees(); this.visT = 0.25; }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
     ctx.imageSmoothingEnabled = true;
     this.drawTerrain(stable);
+    if (this._started) genDeadline = now() + 5;      // temps réservé aux sprites, en plus de celui du sol
     const N = w.N;
     // Bornes visibles (en tuiles)
     const c0 = this.toWorld(0, 0), c1 = this.toWorld(this.W, 0), c2 = this.toWorld(0, this.H), c3 = this.toWorld(this.W, this.H);
@@ -1870,7 +2009,7 @@
     const minY = Math.max(0, Math.floor(Math.min(c0[1], c1[1], c2[1], c3[1])) - 2), maxY = Math.min(N - 1, Math.ceil(Math.max(c0[1], c1[1], c2[1], c3[1])) + 2);
     const ox = -cam.x * zs + Wp / 2, oy = -cam.y * zs + Hp / 2;
     this.ox = ox; this.oy = oy;
-    if (z > 0.45 && !this.eco) this.drawWater(minX, maxX, minY, maxY);
+    if (z > 0.45 && !this.eco && !this.gl) this.drawWater(minX, maxX, minY, maxY);
     if (ui && ui.placing) this.drawGrid(ui, minX, maxX, minY, maxY);
 
     // Collecte des objets à dessiner
@@ -1896,35 +2035,57 @@
     const sel = ui ? ui.selSet : null;
     const hasSel = !!(sel && (sel.size === undefined || sel.size > 0));
     const hover = ui ? ui.hoverId : 0;
+    const m = 200 * zs, k = Math.min(1, dt * 12);
+    this._nOcc = 0; this._nMine = 0; this._nHit = 0;
+    // silhouettes refaites 20 fois par seconde au plus ; entre-temps elles suivent leur unité, la caméra et le zoom
+    this._silGo = t0 - this._silT > 45 && FRAME - this._silF > 1;
+    const flat = AR.on;
+    // ce qui est à plat passe d'abord : champs, chantiers, ruines, corps (les ombres des unités tombent dessus)
+    if (flat) for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (e.dec) { this.drawDecal(e); continue; }
+      if (e.k !== 'b') continue;
+      const d = B[e.t]; if (!d || (e.built && !d.farm)) continue;
+      const X = (e.x - e.y) * 32 * zs + ox, Y = (e.x + e.y) * 16 * zs + oy;
+      if (X < -m || X > Wp + m || Y < -m * 0.4 || Y > Hp + m * 1.7) continue;
+      if (!e.built) this.drawSite(d.size, X, Y, zs);
+      if (d.farm) this.drawBldE(e, X, Y, zs);
+    }
     // marques de sélection au sol (sous les objets)
     if (hasSel) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       for (let i = 0; i < list.length; i++) { const e = list[i]; if (!e.dec && sel.has(e.id)) this.drawSelMark(e, true); }
       ctx.setTransform(1, 0, 0, 1, 0, 0);
     }
-    // passe principale (px physiques)
-    this._nOcc = 0; this._nMine = 0; this._nHit = 0;
-    const m = 200 * zs, k = Math.min(1, dt * 12);
+    // positions lissées et attitude des unités ; leurs ombres, avant tout ce qui se dresse
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
-      if (e.dec) { this.drawDecal(e); continue; }
+      if (e.dec || e.k !== 'u') continue;
+      let mx = 0, my = 0;
+      if (e.rx == null || Math.abs(e.rx - e.x) > 3 || Math.abs(e.ry - e.y) > 3) { e.rx = e.x; e.ry = e.y; }
+      else {
+        mx = e.x - e.rx; my = e.y - e.ry;
+        if (e.st === 'move') { const dy = mx + my; if (dy < -0.01) e._bk = 1; else if (dy > 0.01) e._bk = 0; }
+        e.rx += mx * k; e.ry += my * k;
+      }
+      if (flat) { this.poseUnit(e, mx, my, k); if (e._u) this.drawShade(e, zs); }
+    }
+    // passe principale (px physiques)
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (e.dec) { if (!flat) this.drawDecal(e); continue; }
       let x, y;
-      if (e.k === 'u') {
-        if (e.rx == null || Math.abs(e.rx - e.x) > 3 || Math.abs(e.ry - e.y) > 3) { e.rx = e.x; e.ry = e.y; }
-        else {
-          const dy = (e.x - e.rx) + (e.y - e.ry);
-          if (e.st === 'move') { if (dy < -0.01) e._bk = 1; else if (dy > 0.01) e._bk = 0; }
-          e.rx += (e.x - e.rx) * k; e.ry += (e.y - e.ry) * k;
-        }
-        x = e.rx; y = e.ry;
-      } else { x = e.x; y = e.y; e.rx = x; e.ry = y; }
+      if (e.k === 'u') { x = e.rx; y = e.ry; }
+      else { x = e.x; y = e.y; e.rx = x; e.ry = y; }
       const X = (x - y) * 32 * zs + ox, Y = (x + y) * 16 * zs + oy;
       if (X < -m || X > Wp + m || Y < -m * 0.4 || Y > Hp + m * 1.7) continue;
       if (e.k === 'r') this.drawResE(e, X, Y, zs);
-      else if (e.k === 'b') this.drawBldE(e, X, Y, zs);
+      else if (e.k === 'b') { if (!flat || !B[e.t] || !B[e.t].farm) this.drawBldE(e, X, Y, zs); }
+      else if (e._u) this.drawUnitA(e, X, Y, zs);
       else this.drawUnitE(e, X, Y, zs);
     }
-    if (this._nMine && this._nOcc) this.drawSilhouettes();
+    if (this._silGo) { this._silT = t0; this._silF = FRAME; this._silZ = zs; this._nHid = this._nMine && this._nOcc ? this.makeSilhouettes() : 0; }
+    if (this._nHid) this.drawSilhouettes();
     this.drawSmoke(dt);
     // barres de vie / marqueurs (px CSS)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1962,6 +2123,7 @@
     }
     this.miniT -= dt;
     if (this.mini && this.miniT <= 0) { this.drawMini(ui); this.miniT = 0.4; }
+    else if (!LATE && now() - t0 < 8 && !this.warmUnits() && this._ring) this.prefetch();
     this._started = true;
   };
 
@@ -1974,18 +2136,6 @@
     if (f === 1) { o.x = Math.round(X + s.ox); o.y = Math.round(Y + s.oy); } else { o.x = X + s.ox * f; o.y = Y + s.oy * f; }
     this._nHit++;
   };
-  // masque d'opacité d'un sprite (calculé une fois, au premier toucher) ; les ombres portées (semi-transparentes) n'en font pas partie
-  function maskOf(s) {
-    if (s.mask !== undefined) return s.mask;
-    let m = null;
-    try {
-      const d = s.c.getContext('2d').getImageData(0, 0, s.cw, s.ch).data;
-      m = new Uint8Array(s.cw * s.ch);
-      for (let i = 0, j = 3; i < m.length; i++, j += 4) m[i] = d[j] > 200 ? 1 : 0;
-    } catch (err) { m = null; }
-    s.mask = m;
-    return m;
-  }
   // distance (px CSS) entre le point touché et le pixel opaque le plus proche de chaque objet dessiné, dans un rayon tol
   // renvoie [{ e, d, o }] (o = ordre d'affichage, plus grand = devant)
   RP.hitScan = function (sx, sy, tol) {
@@ -1994,11 +2144,9 @@
       const h = this._hit[i], s = h.s, f = h.f;
       const tp = tol * dpr;
       if (px < h.x - tp || py < h.y - tp || px > h.x + s.cw * f + tp || py > h.y + s.ch * f + tp) continue;
-      const m = maskOf(s);
+      const q = s.hit || (s.hit = AR.hit(s)), W = s.cw, H = s.ch, fl = s.fl;
       const lx = (px - h.x) / f, ly = (py - h.y) / f, rt = tp / f;
-      if (!m) { out.push({ e: h.e, d: 0, o: i }); continue; }
-      const W = s.cw, H = s.ch;
-      const at = (x, y) => { x = Math.floor(x); y = Math.floor(y); return x >= 0 && y >= 0 && x < W && y < H && m[y * W + x] === 1; };
+      const at = (x, y) => x >= 0 && y >= 0 && x < W && y < H && q.d[(q.y + y * q.k | 0) * q.w + (q.x + (fl ? W - x : x) * q.k | 0)] === 1;
       if (at(lx, ly)) { out.push({ e: h.e, d: 0, o: i }); continue; }
       // anneaux concentriques : on s'arrête au premier pixel opaque trouvé
       let best = -1;
@@ -2015,48 +2163,81 @@
     return out;
   };
 
-  // occultants (bâtiments, arbres) et unités du joueur pour les silhouettes
+  // occultants (bâtiments, arbres : bornes du corps, sans l'ombre) et unités du joueur pour les silhouettes
   RP.addOcc = function (s, x, y, d) {
     let o = this._occ[this._nOcc];
-    if (!o) o = this._occ[this._nOcc] = { s: null, x: 0, y: 0, d: 0 };
-    o.s = s; o.x = x; o.y = y; o.d = d; this._nOcc++;
+    if (!o) o = this._occ[this._nOcc] = { s: null, x: 0, y: 0, x0: 0, y0: 0, x1: 0, y1: 0, d: 0, m: -1 };
+    const b = s.b;
+    o.s = s; o.x = x; o.y = y; o.d = d; o.m = -1;
+    if (b) { o.x0 = x + b[0]; o.y0 = y + b[1]; o.x1 = x + b[2]; o.y1 = y + b[3]; } else { o.x0 = x; o.y0 = y; o.x1 = x + s.cw; o.y1 = y + s.ch; }
+    this._nOcc++;
   };
-  RP.addMine = function (s, x, y, d, col) {
+  // img, sx, sy, sw, sh : image source ; x, y, w, h : rectangle à l'écran ; fl : retournée
+  RP.addMine = function (e, img, sx, sy, sw, sh, x, y, w, h, fl, d, col) {
+    if (!this._silGo) return;
     let o = this._mine[this._nMine];
-    if (!o) o = this._mine[this._nMine] = { s: null, x: 0, y: 0, d: 0, col: '' };
-    o.s = s; o.x = x; o.y = y; o.d = d; o.col = col; this._nMine++;
+    if (!o) o = this._mine[this._nMine] = {};
+    o.e = e; o.img = img; o.sx = sx; o.sy = sy; o.sw = sw; o.sh = sh; o.x = x; o.y = y; o.w = w; o.h = h; o.fl = fl; o.d = d; o.col = col; this._nMine++;
+  };
+  // Une unité cachée derrière un bâtiment ou un arbre se devine en transparence. Toutes les silhouettes sont
+  // préparées côte à côte en une fois (obstacles sur une toile, corps sur l'autre) : changer de toile pour
+  // chaque unité coûterait bien plus cher sur la puce graphique d'un téléphone. Renvoie leur nombre.
+  RP.makeSilhouettes = function () {
+    const Wp = this.cv.width, Hp = this.cv.height, G = 128, SW = 1024, SH = 320;
+    const cols = Math.ceil(Wp / G), rows = Math.ceil(Hp / G), cells = this._cells, occ = this._occ, hid = this._hid, cut = this._cut;
+    for (let i = 0; i < cols * rows; i++) { if (!cells[i]) cells[i] = []; else cells[i].length = 0; }
+    for (let i = 0; i < this._nOcc; i++) {
+      const o = occ[i], gx0 = Math.max(0, Math.floor(o.x0 / G)), gx1 = Math.min(cols - 1, Math.floor(o.x1 / G)), gy1 = Math.min(rows - 1, Math.floor(o.y1 / G));
+      for (let gy = Math.max(0, Math.floor(o.y0 / G)); gy <= gy1; gy++) for (let gx = gx0; gx <= gx1; gx++) cells[gy * cols + gx].push(o);
+    }
+    let n = 0, nc = 0, cx = 0, cy = 0, rh = 0;
+    for (let i = 0; i < this._nMine; i++) {
+      const u = this._mine[i], x0 = Math.floor(u.x), y0 = Math.floor(u.y), x1 = Math.ceil(u.x + u.w), y1 = Math.ceil(u.y + u.h), w = x1 - x0, h = y1 - y0;
+      if (x1 <= 0 || y1 <= 0 || x0 >= Wp || y0 >= Hp) continue;
+      if (cx + w > SW) { cx = 0; cy += rh + 2; rh = 0; }
+      if (cy + h > SH) break;
+      const c0 = nc, gx0 = Math.max(0, Math.floor(x0 / G)), gx1 = Math.min(cols - 1, Math.floor(x1 / G)), gy1 = Math.min(rows - 1, Math.floor(y1 / G));
+      for (let gy = Math.max(0, Math.floor(y0 / G)); gy <= gy1; gy++) for (let gx = gx0; gx <= gx1; gx++) for (const o of cells[gy * cols + gx]) {
+        if (o.m === i || o.d <= u.d) continue;
+        o.m = i;
+        const a = Math.max(x0, o.x0), b = Math.max(y0, o.y0), cw = Math.min(x1, o.x1) - a, ch = Math.min(y1, o.y1) - b;
+        if (cw < 2 || ch < 2) continue;
+        const q = cut[nc] || (cut[nc] = {}); nc++;
+        q.s = o.s; q.sx = a - o.x; q.sy = b - o.y; q.w = cw; q.h = ch; q.x = cx + a - x0; q.y = cy + b - y0;
+      }
+      if (nc === c0) continue;
+      const q = hid[n] || (hid[n] = {}); n++;
+      const e = u.e;
+      q.u = u; q.x = x0; q.y = y0; q.w = w; q.h = h; q.cx = cx; q.cy = cy; q.dx = x0 - (e.rx - e.ry) * 32 * this.zs - this.ox; q.dy = y0 - (e.rx + e.ry) * 16 * this.zs - this.oy;
+      cx += w + 2; if (h > rh) rh = h;
+    }
+    if (!n) return 0;
+    if (!this._silA) for (const k of ['_silA', '_silB']) { const c = this[k] = mk(SW, SH); c._x = c.getContext('2d'); }
+    const H = cy + rh, A = this._silA, C = this._silB, p = A._x, x = C._x;
+    p.clearRect(0, 0, SW, Math.max(H, this._silH)); this._silH = H;
+    // ombres portées des images exclues : seul le corps de l'obstacle cache l'unité
+    for (let i = 0; i < nc; i++) { const q = cut[i], s = q.s; p.drawImage(s.art && !s.tree ? AR.solid(s) : s.c, q.sx, q.sy, q.w, q.h, q.x, q.y, q.w, q.h); }
+    x.globalCompositeOperation = 'source-over'; x.clearRect(0, 0, SW, SH);
+    x.save(); x.beginPath(); x.rect(0, 0, SW, H); x.clip();       // l'opération d'ensemble qui suit se limite à la partie utilisée
+    for (let i = 0; i < n; i++) {
+      const q = hid[i], u = q.u, X = q.cx + u.x - q.x, Y = q.cy + u.y - q.y;
+      if (u.fl) x.setTransform(-1, 0, 0, 1, 2 * X + u.w, 0);
+      x.drawImage(u.img, u.sx, u.sy, u.sw, u.sh, X, Y, u.w, u.h);
+      if (u.fl) x.setTransform(1, 0, 0, 1, 0, 0);
+    }
+    x.globalCompositeOperation = 'destination-in'; x.drawImage(A, 0, 0);
+    x.globalCompositeOperation = 'source-atop'; x.fillStyle = hid[0].u.col; x.fillRect(0, 0, SW, H);
+    x.restore();
+    return n;
   };
   RP.drawSilhouettes = function () {
-    const ctx = this.ctx, Wp = this.cv.width, Hp = this.cv.height, G = 128;
-    const cols = Math.ceil(Wp / G) + 1, rows = Math.ceil(Hp / G) + 1, nc = cols * rows;
-    const cells = this._cells;
-    for (let i = 0; i < nc; i++) { if (!cells[i]) cells[i] = []; else cells[i].length = 0; }
-    const occ = this._occ;
-    for (let i = 0; i < this._nOcc; i++) {
-      const o = occ[i];
-      const gx0 = Math.max(0, Math.floor(o.x / G)), gx1 = Math.min(cols - 1, Math.floor((o.x + o.s.cw) / G));
-      const gy0 = Math.max(0, Math.floor(o.y / G)), gy1 = Math.min(rows - 1, Math.floor((o.y + o.s.ch) / G));
-      for (let gy = gy0; gy <= gy1; gy++) for (let gx = gx0; gx <= gx1; gx++) cells[gy * cols + gx].push(o);
+    const ctx = this.ctx, C = this._silB, zs = this.zs, f = zs / this._silZ;
+    ctx.globalAlpha = 0.55;
+    for (let i = 0; i < this._nHid; i++) {
+      const q = this._hid[i], e = q.u.e, X = (e.rx - e.ry) * 32 * zs + this.ox + q.dx * f, Y = (e.rx + e.ry) * 16 * zs + this.oy + q.dy * f;
+      if (f === 1) ctx.drawImage(C, q.cx, q.cy, q.w, q.h, Math.round(X), Math.round(Y), q.w, q.h); else ctx.drawImage(C, q.cx, q.cy, q.w, q.h, X, Y, q.w * f, q.h * f);
     }
-    let tc = this._silC;
-    for (let i = 0; i < this._nMine; i++) {
-      const u = this._mine[i], s = u.s;
-      const px = u.x + s.cw * 0.5, py = u.y + s.ch * 0.55;
-      if (px < 0 || py < 0 || px >= Wp || py >= Hp) continue;
-      const cell = cells[Math.floor(py / G) * cols + Math.floor(px / G)];
-      if (!cell || !cell.length) continue;
-      for (const o of cell) {
-        if (o.d <= u.d) continue;
-        if (u.x + s.cw <= o.x || o.x + o.s.cw <= u.x || u.y + s.ch <= o.y || o.y + o.s.ch <= u.y) continue;
-        if (!tc || tc.width < s.cw || tc.height < s.ch) { tc = this._silC = mk(Math.max(s.cw, tc ? tc.width : 0, 96), Math.max(s.ch, tc ? tc.height : 0, 128)); tc._x = tc.getContext('2d'); }
-        const x = tc._x;
-        x.globalCompositeOperation = 'source-over'; x.clearRect(0, 0, s.cw, s.ch);
-        x.drawImage(silOf(s, u.col), 0, 0);
-        x.globalCompositeOperation = 'destination-in'; x.drawImage(o.s.c, o.x - u.x, o.y - u.y); x.drawImage(o.s.c, o.x - u.x, o.y - u.y);
-        x.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 0.55; ctx.drawImage(tc, 0, 0, s.cw, s.ch, u.x, u.y, s.cw, s.ch); ctx.globalAlpha = 1;
-      }
-    }
+    ctx.globalAlpha = 1;
   };
 
   RP.drawSelMark = function (e, under) {
@@ -2075,12 +2256,13 @@
     } else {
       const h = e.k === 'b' && B[e.t] ? B[e.t].size / 2 : 0.5;
       ctx.beginPath();
-      for (let i = 0; i < 4; i++) {
+      // cadre au sol : complet sous l'objet, puis seulement ses deux bords avant par-dessus (il fait le tour du bâtiment)
+      for (let i = under ? 0 : 1; i < 4; i++) {
         const px = x + (i === 1 || i === 2 ? h : -h), py = y + (i >= 2 ? h : -h);
         const sx = ((px - py) * 32 - c.x) * z + W2, sy = ((px + py) * 16 - c.y) * z + H2;
-        if (i) ctx.lineTo(sx, sy); else ctx.moveTo(sx, sy);
+        if (i > (under ? 0 : 1)) ctx.lineTo(sx, sy); else ctx.moveTo(sx, sy);
       }
-      ctx.closePath();
+      if (under) ctx.closePath();
       ctx.strokeStyle = 'rgba(0,0,0,0.4)'; ctx.lineWidth = 3; ctx.stroke();
       ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.stroke();
     }
@@ -2091,8 +2273,8 @@
     const x = e.rx != null ? e.rx : e.x, y = e.ry != null ? e.ry : e.y;
     const sx = ((x - y) * 32 - c.x) * z + this.W / 2, sy = ((x + y) * 16 - c.y) * z + this.H / 2;
     let top, wd;
-    if (e.k === 'b') { const s = B[e.t] ? B[e.t].size : 1; top = sy - ((BH[e.t] != null ? BH[e.t] : 30) + s * 16 + 14) * z; wd = Math.max(30, s * 22) * z; }
-    else { top = sy - (BIG[e.t] ? 46 : 40) * z; wd = 24 * z; }
+    if (e.k === 'b') { const s = B[e.t] ? B[e.t].size : 1; top = sy - (bodyTop(e.t) + (AR.on ? 8 : 14)) * z; wd = Math.max(30, s * 22) * z; }
+    else { top = sy - (AR.on ? UH[e.t] || 41 : BIG[e.t] ? 46 : 40) * z; wd = 24 * z; }
     wd = Math.max(wd, 18);
     const f = Math.max(0, Math.min(1, e.mhp > 0 ? e.hp / e.mhp : 1));
     const thin = !selected && z < 0.7;
@@ -2112,14 +2294,7 @@
   RP.drawResE = function (e, X, Y, zs) {
     const ctx = this.ctx;
     if (e.t === 'tree') {
-      if (e._tv === undefined) {
-        const h = hash2(e.id, 77);
-        e._tf = h < 0.45 ? 0 : h < 0.8 ? 1 : 2;
-        e._tv = (hash2(e.id, 5) * 4) | 0;
-        e._ts = (hash2(e.id, 9) * 3) | 0;
-        const jx = (hash2(e.id, 1) - 0.5) * 0.35, jy = (hash2(e.id, 2) - 0.5) * 0.35;
-        e._jX = (jx - jy) * 32; e._jY = (jx + jy) * 16;
-      }
+      if (e._tv === undefined) this.treeLook(e);
       const felled = e.amt != null && e.amt < 99.5;
       const s = treeSprite(e._tf, e._tv, e._ts, felled);
       X += e._jX * zs; Y += e._jY * zs;
@@ -2133,11 +2308,14 @@
     const tot = e.t === 'carcass' ? (e.from === 'boar' ? 340 : e.from === 'deer' ? 140 : 100) : (d ? d.amt : 100);
     const frac = Math.max(0, Math.min(1, (e.amt || 0) / tot));
     const step = Math.max(1, Math.ceil(frac * 4));
+    if (e.t === 'carcass' && flatAnimal(this, e, frac, X, Y, zs)) return;
     const rs = resSprite(e.t, (e.v || 0) & 3, step, e.t === 'carcass' ? e.from : '');
     blit(ctx, rs, X, Y, zs);
     this.recHit(e, rs, X, Y, zs);
   };
 
+  // zone de toucher d'un banc de poissons : une ellipse (px monde)
+  const SHOAL = { sc: 1, ox: -17, oy: -8.5, cw: 34, ch: 17, hit: { d: new Uint8Array(34 * 17).map((v, i) => Math.hypot(i % 34 + 0.5 - 17, ((i / 34 | 0) + 0.5 - 8.5) * 2) <= 17 ? 1 : 0), w: 34, x: 0, y: 0, k: 1 } };
   // Banc de poissons : ombres qui tournent sous l'eau, un saut de temps en temps, des ronds dans l'eau
   RP.drawFish = function (e, X, Y, zs) {
     const ctx = this.ctx, t = this.t;
@@ -2151,7 +2329,7 @@
     // ronds dans l'eau
     for (let i = 0; i < 2; i++) {
       const q = ((t * 0.35 + ph + i * 0.5) % 1);
-      ctx.globalAlpha = 0.35 * (1 - q); ctx.strokeStyle = '#dff4ff'; ctx.lineWidth = Math.max(1, zs * 0.9);
+      ctx.globalAlpha = (AR.on ? 0.26 : 0.35) * (1 - q); ctx.strokeStyle = '#dff4ff'; ctx.lineWidth = Math.max(1, zs * (AR.on ? 0.7 : 0.9));
       ctx.beginPath(); ctx.ellipse(X + (hash2(e.id, i) - 0.5) * 10 * zs, Y + (hash2(i, e.id) - 0.5) * 5 * zs, (3 + q * 13) * zs, (1.5 + q * 6.5) * zs, 0, 0, 7); ctx.stroke();
     }
     ctx.globalAlpha = 1;
@@ -2160,8 +2338,10 @@
       const a = t * sp + ph + i * 2.1;
       const rx = (6 + i * 3) * zs, ry = rx * 0.5;
       const fx = X + Math.cos(a) * rx, fy = Y + Math.sin(a) * ry;
-      const dir = Math.atan2(Math.cos(a) * ry * sp, -Math.sin(a) * rx * sp);
-      ctx.save(); ctx.translate(fx, fy); ctx.rotate(dir); ctx.scale(zs, zs * 0.6);
+      const dir = Math.atan2(Math.cos(a) * ry * sp, -Math.sin(a) * rx * sp), im = artSprite('fish.' + (((t * 7 + i * 2.3) | 0) % 6));
+      ctx.save(); ctx.translate(fx, fy); ctx.rotate(dir);
+      if (im) { const g = zs / im.sc * (0.85 + hash2(e.id, i + 20) * 0.3); ctx.scale(g, g * 0.72); ctx.drawImage(im.c, im.ox, im.oy); ctx.restore(); continue; }
+      ctx.scale(zs, zs * 0.6);
       ctx.fillStyle = 'rgba(16,40,56,0.55)';
       ctx.beginPath(); ctx.ellipse(0, 0, 5, 1.9, 0, 0, 7); ctx.fill();
       const wag = Math.sin(t * 9 + i) * 1.2;
@@ -2173,40 +2353,64 @@
     const cyc = 6 + hash2(e.id, 11) * 4, jq = ((t + ph * 3) % cyc) / 0.7;
     if (jq < 1) {
       const dx = (jq - 0.5) * 12 * zs, hgt = Math.sin(jq * Math.PI) * 11 * zs;
-      ctx.save(); ctx.translate(X + dx, Y - hgt - 2 * zs); ctx.rotate((jq - 0.5) * 1.6); ctx.scale(zs, zs);
+      const im = artSprite('jump.0');
+      ctx.save(); ctx.translate(X + dx, Y - hgt - 2 * zs); ctx.rotate((jq - 0.5) * 1.6);
+      if (im) ctx.drawImage(im.c, im.ox * zs / im.sc, im.oy * zs / im.sc, im.cw * zs / im.sc, im.ch * zs / im.sc);
+      else {
+      ctx.scale(zs, zs);
       ctx.fillStyle = '#c9d6de'; ctx.beginPath(); ctx.ellipse(0, 0, 4.5, 1.8, 0, 0, 7); ctx.fill();
       ctx.beginPath(); ctx.moveTo(-3.5, 0); ctx.lineTo(-7, -2); ctx.lineTo(-7, 2); ctx.closePath(); ctx.fill();
       ctx.fillStyle = '#5e7684'; ctx.fillRect(-2, -1.8, 5, 0.9);
+      }
       ctx.restore();
       if (jq > 0.85) { ctx.globalAlpha = 0.6; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1, zs); ctx.beginPath(); ctx.ellipse(X + 6 * zs, Y, 5 * zs, 2.4 * zs, 0, 0, 7); ctx.stroke(); ctx.globalAlpha = 1; }
     }
-    // zone de toucher : tout le banc (sprite invisible, sert seulement à la sélection au doigt)
-    let hs = cached('r:fishhit');
-    if (!hs) hs = store('r:fishhit', genSprite(40, 22, 20, 11, c => { c.fillStyle = '#000'; c.beginPath(); c.ellipse(0, 0, 17, 8.5, 0, 0, 7); c.fill(); }, SC, null));
-    this.recHit(e, hs, X, Y, zs);
+    // zone de toucher : tout le banc
+    this.recHit(e, SHOAL, X, Y, zs);
   };
 
+  // ailes du moulin (dessin de repli)
+  function drawSails(ctx, hx, hy, a, zs) {
+    const L = 26 * zs;
+    ctx.strokeStyle = '#5a3d22'; ctx.lineWidth = 2 * zs;
+    ctx.fillStyle = 'rgba(240,232,210,0.94)';
+    for (let i = 0; i < 4; i++) {
+      const an = a + i * Math.PI / 2, ca = Math.cos(an), sa = Math.sin(an);
+      const ex = hx + ca * L, ey = hy + sa * L, px = -sa * 5 * zs, py = ca * 5 * zs;
+      ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(ex, ey); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(hx + ca * 8 * zs, hy + sa * 8 * zs); ctx.lineTo(ex, ey); ctx.lineTo(ex + px, ey + py); ctx.lineTo(hx + ca * 8 * zs + px, hy + sa * 8 * zs + py); ctx.fill();
+    }
+    ctx.fillStyle = '#4a3020'; ctx.beginPath(); ctx.arc(hx, hy, 2.5 * zs, 0, 7); ctx.fill();
+  }
   RP.drawBldE = function (e, X, Y, zs) {
     const ctx = this.ctx, w = this.w, d = B[e.t];
     if (!d) return;
     const pl = w.players[e.o];
     const ci = pl ? pl.color : 0;
     let vk = 0;
-    if (d.farm) vk = Math.round(Math.min(1, (e.food || 0) / 175) * 3);
+    if (d.farm) vk = AR.on && !e.built ? 0 : Math.round(Math.min(1, (e.food || 0) / 175) * 3);
     else if (d.wall) vk = this.wallMask(e);
+    else if (e.t === 'house') vk = (hash2(e.id, 13) * 3) | 0;
     const s = bldSprite(e.t, ci, vk);
     if (!e.built) {
-      blit(ctx, miscSprite('fnd:' + d.size, d.size * TW + 20, d.size * TH + 20, d.size * TW / 2 + 10, d.size * TH / 2 + 10, x => drawFound(x, d.size), null), X, Y, zs);
-      const p = e.prog || 0;
+      const p = e.prog || 0, f = zs / s.sc;
+      if (AR.on && d.farm) {
+        // la terre retournée gagne peu à peu sur l'herbe
+        ctx.globalAlpha = 0.2 + 0.8 * p; blit(ctx, s, X, Y, zs); ctx.globalAlpha = 1;
+        this.recHit(e, s, X, Y, zs);
+        return;
+      }
+      if (!AR.on) this.drawSite(d.size, X, Y, zs);
       if (p > 0.02) {
-        const f = zs / s.sc;
-        const bx = X + s.ox * f, by = Y + s.oy * f, bw = s.cw * f, bh = s.ch * f;
-        const hh = bh * (0.2 + 0.8 * p);
-        ctx.save(); ctx.beginPath(); ctx.rect(bx - 1, by + bh - hh, bw + 2, hh + 1); ctx.clip();
-        ctx.globalAlpha = 0.92; blit(ctx, s, X, Y, zs);
+        // coupe parallèle aux deux façades : les murs montent, puis le toit se referme
+        const bx = X + s.ox * f, by = Y + s.oy * f, rx = bx + s.cw * f, bot = by + s.ch * f + 1, yf = Y + d.size * 16 * zs, top = yf - (yf - by) * (0.1 + 0.9 * p);
+        ctx.save(); ctx.beginPath();
+        ctx.moveTo(bx, top - (X - bx) / 2); ctx.lineTo(X, top); ctx.lineTo(rx, top - (rx - X) / 2); ctx.lineTo(rx, bot); ctx.lineTo(bx, bot); ctx.clip();
+        blit(ctx, s, X, Y, zs);
         ctx.restore();
       }
-      const sf = miscSprite('scaf:' + d.size, d.size * TW + 24, d.size * 25 + 54, d.size * TW / 2 + 12, d.size * 9 + 32, x => drawScaffold(x, d.size), 'rgba(30,20,10,0.4)');
+      if (AR.on && d.wall) { this.recHit(e, s, X, Y, zs); return; }     // un mur monte sans échafaudage
+      const sf = artSprite('scaf.' + d.size) || miscSprite('scaf:' + d.size, d.size * TW + 24, d.size * 25 + 54, d.size * TW / 2 + 12, d.size * 9 + 32, x => drawScaffold(x, d.size), 'rgba(30,20,10,0.4)');
       blit(ctx, sf, X, Y, zs);
       this.recHit(e, sf, X, Y, zs);
       return;
@@ -2218,27 +2422,28 @@
     const seen = own || this.visible(e.x, e.y);
     if (e.t === 'mill') {
       // ailes animées
-      const hx = X + 8 * zs, hy = Y - 36 * zs, a = this.t * 1.4, L = 26 * zs;
-      ctx.strokeStyle = '#5a3d22'; ctx.lineWidth = 2 * zs;
-      ctx.fillStyle = 'rgba(240,232,210,0.94)';
-      for (let i = 0; i < 4; i++) {
-        const an = a + i * Math.PI / 2, ca = Math.cos(an), sa = Math.sin(an);
-        const ex = hx + ca * L, ey = hy + sa * L, px = -sa * 5 * zs, py = ca * 5 * zs;
-        ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(ex, ey); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(hx + ca * 8 * zs, hy + sa * 8 * zs); ctx.lineTo(ex, ey); ctx.lineTo(ex + px, ey + py); ctx.lineTo(hx + ca * 8 * zs + px, hy + sa * 8 * zs + py); ctx.fill();
-      }
-      ctx.fillStyle = '#4a3020'; ctx.beginPath(); ctx.arc(hx, hy, 2.5 * zs, 0, 7); ctx.fill();
+      const a = this.t * 1.4, wing = AR.on && AR.meta('sails.0') ? artSprite('sails.' + (((a / (Math.PI / 2)) * 20 | 0) % 20), AR.dye(ci)) : null;
+      if (wing) blit(ctx, wing, X, Y, zs);
+      else drawSails(ctx, X + 8 * zs, Y - 36 * zs, a, zs);
     }
-    if (e.t === 'smith' && seen && this.t > (e._smk || 0)) { this.emit((e.x - e.y) * 32 + 20, (e.x + e.y) * 16 - 26, 54, 1, 0); e._smk = this.t + 0.5; }
+    // fumée des cheminées
+    if (seen && this.t > (e._smk || 0)) {
+      const ix = (e.x - e.y) * 32, iy = (e.x + e.y) * 16;
+      if (e.t === 'smith') { if (AR.on) this.emit(ix + 35, iy - 3, 68, 1, 0); else this.emit(ix + 20, iy - 26, 54, 1, 0); e._smk = this.t + 0.5; }
+      else if (e.t === 'house' && AR.on) { this.emit(ix + (vk === 1 ? 4.5 : -4.5), iy - 8.6, 55, 1, 0, 1.5); e._smk = this.t + 1.1 + hash2(e.id, this.t | 0) * 1.6; }
+    }
     // feu sur les bâtiments endommagés
     const fr = e.mhp > 0 ? e.hp / e.mhp : 1;
     if (fr < 0.66 && seen && !d.farm && e.t !== 'wall' && e.t !== 'gate') {
-      const n = fr < 0.2 ? 3 : fr < 0.4 ? 2 : 1, s2 = d.size, bh = BH[e.t] != null ? BH[e.t] : 30;
+      const n = fr < 0.2 ? 3 : fr < 0.4 ? 2 : 1, s2 = d.size, bh = AR.on ? Math.max(12, bodyTop(e.t) - s2 * 11) : BH[e.t] != null ? BH[e.t] : 30;
       for (let i = 0; i < n; i++) {
         const hx = (hash2(e.id, i * 3 + 1) - 0.5) * s2 * 0.55, hy = (hash2(e.id, i * 3 + 2) - 0.5) * s2 * 0.55, hz = bh * (0.45 + hash2(e.id, i * 3) * 0.4);
-        const ix = (hx - hy) * 32, iy = (hx + hy) * 16 - hz;
-        const ff = ((this.t * 9 + e.id + i * 1.3) | 0) % 3;
-        blit(ctx, miscSprite('fx:fire:' + ff, 30, 34, 15, 30, x => drawFlame(x, ff), null), X + ix * zs, Y + iy * zs, zs);
+        const ix = (hx - hy) * 32, iy = (hx + hy) * 16 - hz, ff = (this.t * 14 + e.id * 5 + i * 5) | 0, im = artSprite('fire.' + ff % 16);
+        if (im) {
+          // chaque foyer a sa taille ; le feu grandit avec les dégâts
+          const g = zs / im.sc * (0.62 + 0.28 * hash2(e.id, i + 40) + 0.35 * (0.66 - fr)) * (s2 > 2 ? 1.15 : 0.9);
+          ctx.drawImage(im.c, X + ix * zs + im.ox * g, Y + iy * zs + im.oy * g, im.cw * g, im.ch * g);
+        } else blit(ctx, miscSprite('fx:fire:' + ff % 3, 34, 44, 17, 34, x => drawFlame(x, ff % 3), null), X + ix * zs, Y + iy * zs, zs);
       }
       if (this.t > (e._smk || 0)) {
         const i = (Math.random() * n) | 0;
@@ -2252,7 +2457,7 @@
       ctx.font = 'bold ' + Math.round(Math.max(11, 14 * this.cam.z) * dpr) + 'px system-ui,sans-serif'; ctx.textAlign = 'center';
       ctx.fillStyle = '#ffe27a'; ctx.strokeStyle = '#000'; ctx.lineWidth = 3 * dpr;
       const txt = Math.floor(e.wonderT / 60) + ':' + String(Math.floor(e.wonderT % 60)).padStart(2, '0');
-      ctx.strokeText(txt, X, Y - 150 * zs); ctx.fillText(txt, X, Y - 150 * zs);
+      const yt = Y - (AR.on ? bodyTop(e.t) + 22 : 150) * zs; ctx.strokeText(txt, X, yt); ctx.fillText(txt, X, yt);
     }
     if (e.garN > 0 || (e.gar && e.gar.length > 0)) {
       const n = e.garN != null ? e.garN : e.gar.length;
@@ -2260,6 +2465,139 @@
       ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 3 * dpr;
       ctx.strokeText('🛡 ' + n, X, Y + 12 * zs); ctx.fillText('🛡 ' + n, X, Y + 12 * zs);
     }
+  };
+
+  // ---------- Unités en images : attitude, ombre, corps ----------
+  // Vues pré-calculées : 1 à 5 (sud, sud-ouest, ouest, nord-ouest, nord) ; les trois autres sont retournées.
+  const SRC = [2, 1, 2, 3, 4, 5, 4, 3], FLIP = [true, false, false, false, false, false, true, true];
+  // distance parcourue (tuiles) pendant un cycle de marche complet
+  const CYC = { scout: 1.45, knight: 1.45, monk: 0.6, sheep: 0.38, deer: 1.15, boar: 0.75, ram: 0.5, mangonel: 0.5, treb: 0.55 };
+  const QT = Math.PI / 4;
+  // cible de la commande en cours, sans découper la chaîne reçue du réseau à chaque image
+  function targetOf(e, w) {
+    if (e.cmd !== undefined) return e.cmd && e.cmd.t ? w.ents.get(e.cmd.t) : null;
+    if (e._cs !== e.cmdS) { e._cs = e.cmdS; const c = cmdTarget(e); e._ct = c ? c.t : 0; }
+    return e._ct ? w.ents.get(e._ct) : null;
+  }
+  const pick = (u, k, i) => { const a = u.f[k]; return a ? a[Math.min(i, a.length - 1)] : null; };
+  RP.poseUnit = function (e, mx, my, k) {
+    const w = this.w, type = e.t === 'treb' && !e.packed ? 'trebU' : e.t, u = AR.unit(type), t = this.t, st = e.st;
+    e._u = null;
+    if (!u || !u.img) return;
+    const move = st === 'move', d2 = mx * mx + my * my, work = !move && st !== 'idle' && st !== 'pack';
+    const tg = work ? targetOf(e, w) : null;
+    // direction : déplacement réel, sinon la cible, sinon la dernière connue ; on pivote cran par cran
+    let want = null;
+    if (move) { if (d2 > 0.0006) want = Math.atan2(my, mx) / QT; }
+    else if (tg) {
+      let X = tg.x, Y = tg.y;
+      if (tg.k === 'b' && tg.tx != null && B[tg.t]) { const s = B[tg.t].size; X = Math.max(tg.tx, Math.min(tg.tx + s, e.x)); Y = Math.max(tg.ty, Math.min(tg.ty + s, e.y)); if (B[tg.t].farm || Math.abs(X - e.x) + Math.abs(Y - e.y) < 0.05) { X = tg.x; Y = tg.y; } }
+      if (Math.abs(X - e.x) + Math.abs(Y - e.y) > 0.05) want = Math.atan2(Y - e.y, X - e.x) / QT;
+    }
+    if (e._dr === undefined) {
+      e._dr = want !== null ? Math.round(want) & 7 : e.face < 0 ? [2, 1, 3][(hash2(e.id, 21) * 3) | 0] : [1, 0, 1][(hash2(e.id, 21) * 3) | 0];
+      e._wk = hash2(e.id, 4); e._tt = 0;
+    } else if (want !== null) {
+      let q = (want - e._dr) % 8; if (q > 4) q -= 8; else if (q < -4) q += 8;
+      if (Math.abs(q) > 0.62 && t - e._tt > 0.04) { e._dr = (e._dr + (q > 0 ? 1 : -1)) & 7; e._tt = t; }
+    }
+    if (move) e._wk += Math.sqrt(d2) * k;
+    // image de l'animation
+    const ph = e.id * 0.37;
+    let key = 'i', i = 0;
+    if (type === 'villager') {
+      const c = e.carry, full = c && c.t && c.n >= 1;
+      if (st === 'gather') {
+        const g = c && c.t;
+        if (g === 'f' && tg && tg.t === 'fish') { key = 'r'; i = ((t * 1.6 + ph) | 0) % 4; }
+        else { key = g === 'w' ? 'w' : g === 'g' || g === 's' ? 'g' : tg && tg.k === 'b' ? 'h' : 'f'; i = ((t * (key === 'f' ? 5 : 7) + ph) | 0) % 6; }
+      } else if (st === 'build') { key = 'b'; i = ((t * 7.5 + ph) | 0) % 6; }
+      else if (st === 'attack') { key = 'w'; i = ((t * 8 + ph) | 0) % 6; }
+      else if (full) { key = 'c' + c.t; if (!u.f[key]) key = 'm'; i = move ? (e._wk / 0.8 * 8 | 0) % 8 : 0; }
+      else if (move) { key = 'm'; i = (e._wk / 0.8 * 8 | 0) % 8; }
+    } else if (move) {
+      const a = u.f.m, n = a ? a.length : 0;
+      if (n) { key = 'm'; i = (e._wk / (CYC[type] || 0.8) * n | 0) % n; }
+    } else if (st === 'attack' || st === 'heal' || st === 'convert') {
+      const a = u.f.a, n = a ? a.length : 0;
+      if (n) {
+        // un coup par cadence de tir, puis l'arme revient au repos
+        const at = U[e.t].atk, per = Math.max(0.5, (at ? at.rate : 2) / (w.speed || 1)), len = Math.min(per * 0.86, at && at.rate > 4 ? 1.5 : 0.85), q = (t + ph) % per;
+        if (st !== 'attack') { key = 'a'; i = ((t * 5 + ph) | 0) % n; }
+        else if (q < len) { key = 'a'; i = (q / len * n) | 0; }
+      }
+    } else if (u.f.e && st === 'idle' && ((t * 0.31 + ph) % 1) < 0.45) key = 'e';   // broute
+    const fr = pick(u, key, i) || pick(u, 'i', 0);
+    if (!fr) return;
+    e._u = u; e._fr = fr;
+    const sh = u.s[key] || u.s.i; e._sh = sh ? sh[Math.min(i, sh.length - 1)] : null;
+  };
+  // ombre au sol (planche commune à toutes les unités) ; anneau de couleur sous les moutons d'un joueur
+  RP.drawShade = function (e, zs) {
+    const X = (e.rx - e.ry) * 32 * zs + this.ox, Y = (e.rx + e.ry) * 16 * zs + this.oy, ctx = this.ctx;
+    if (X < -90 * zs || Y < -40 * zs || X > this.cv.width + 90 * zs || Y > this.cv.height + 60 * zs) return;
+    const f = e._sh, img = AR.sheet('ushadow');
+    if (f && img) {
+      const o = f.length > 6 ? e._dr * 6 : 0, k = zs / AR.UK;
+      // unités serrées : les ombres ne s'additionnent pas jusqu'au noir
+      const M = this.w.N * 3, i = Math.min(M - 1, Math.max(0, e.ry * 3 | 0)) * M + Math.min(M - 1, Math.max(0, e.rx * 3 | 0));
+      if (f[o + 2] && this._shG[i] !== FRAME) ctx.drawImage(img, f[o], f[o + 1], f[o + 2], f[o + 3], X - f[o + 4] * k, Y - f[o + 5] * k, f[o + 2] * k, f[o + 3] * k);
+      this._shG[i] = FRAME;
+    }
+    if (e.o >= 0 && !e._u.team && this.w.players[e.o]) {
+      ctx.strokeStyle = R.COLORS[this.w.players[e.o].color].main; ctx.lineWidth = Math.max(1.5, 1.1 * zs); ctx.globalAlpha = 0.6;
+      ctx.beginPath(); ctx.ellipse(X, Y, 10 * zs, 5 * zs, 0, 0, 7); ctx.stroke(); ctx.globalAlpha = 1;
+    }
+  };
+  // descriptif d'une vue pour le toucher, créé une seule fois
+  function hitView(u, f, dr) {
+    const v = f.hd || (f.hd = new Array(8));
+    if (v[dr]) return v[dr];
+    const o = f.length > 6 ? (SRC[dr] - 1) * 6 : 0, fl = f.length > 6 && FLIP[dr];
+    return (v[dr] = { sc: AR.US, sh: u.sh, x: f[o], y: f[o + 1], cw: f[o + 2], ch: f[o + 3], ox: fl ? f[o + 4] - f[o + 2] : -f[o + 4], oy: -f[o + 5], fl });
+  }
+  // dessine une vue ; renvoie false si la planche n'est pas prête
+  RP.drawView = function (u, type, ci, f, dr, X, Y, zs, now1) {
+    const ctx = this.ctx, k = zs / AR.US, a = AR.atlas(type, ci, k < 0.56, now1);
+    const img = a ? a.c : u.img, q = a ? a.s : 1, o = f.length > 6 ? (SRC[dr] - 1) * 6 : 0, w = f[o + 2], h = f[o + 3];
+    const fl = f.length > 6 && FLIP[dr];
+    if (fl) ctx.setTransform(-1, 0, 0, 1, 2 * X, 0);
+    ctx.drawImage(img, f[o] * q, f[o + 1] * q, w * q, h * q, X - f[o + 4] * k, Y - f[o + 5] * k, w * k, h * k);
+    if (fl) ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const v = this._vw || (this._vw = {});
+    v.img = img; v.sx = f[o] * q; v.sy = f[o + 1] * q; v.sw = w * q; v.sh = h * q; v.w = w * k; v.h = h * k; v.x = fl ? X + (f[o + 4] - w) * k : X - f[o + 4] * k; v.y = Y - f[o + 5] * k; v.fl = fl;
+    return v;
+  };
+  RP.drawUnitA = function (e, X, Y, zs) {
+    const ctx = this.ctx, w = this.w, pl = e.o >= 0 ? w.players[e.o] : null, ci = pl ? pl.color : -1, u = e._u, f = e._fr;
+    const type = e.t === 'treb' && !e.packed ? 'trebU' : e.t;
+    const v = this.drawView(u, type, ci, f, e._dr, X, Y, zs);
+    if (pl && e.o === w.me && u.team) this.addMine(e, v.img, v.sx, v.sy, v.sw, v.sh, v.x, v.y, v.w, v.h, v.fl, e._d, R.COLORS[pl.color] ? R.COLORS[pl.color].light : '#fff');
+    this.recHit(e, hitView(u, f, e._dr), X, Y, zs);
+    if (e.st === 'convert' || e.st === 'heal') {
+      ctx.strokeStyle = e.st === 'heal' ? 'rgba(120,255,140,0.7)' : 'rgba(255,230,120,0.8)'; ctx.lineWidth = 1.5 * this.dpr;
+      ctx.beginPath(); ctx.arc(X, Y - 18 * zs, (10 + Math.sin(this.t * 6) * 3) * zs, 0, 7); ctx.stroke();
+    }
+  };
+  // corps à terre : bêtes à dépecer, combattants tombés
+  RP.drawBody = function (type, ci, key, dr, X, Y, zs) {
+    const u = AR.on ? AR.unit(type) : null; if (!u || !u.img) return null;
+    const f = pick(u, key, 0) || pick(u, 'x', 0); if (!f) return null;
+    const s = (u.s[key] || u.s.x || [])[0], img = AR.sheet('ushadow'), ctx = this.ctx;
+    if (s && img) { const o = s.length > 6 ? dr * 6 : 0, k = zs / AR.UK; if (s[o + 2]) ctx.drawImage(img, s[o], s[o + 1], s[o + 2], s[o + 3], X - s[o + 4] * k, Y - s[o + 5] * k, s[o + 2] * k, s[o + 3] * k); }
+    this.drawView(u, type, ci, f, dr, X, Y, zs);
+    return hitView(u, f, dr);
+  };
+  function flatAnimal(r, e, frac, X, Y, zs) {
+    const type = e.from === 'boar' || e.from === 'deer' ? e.from : 'sheep';
+    const v = r.drawBody(type, -1, frac < 0.55 ? 'y' : 'x', 1, X, Y, zs);
+    if (v) r.recHit(e, v, X, Y, zs);
+    return !!v;
+  }
+  // terrain préparé d'un chantier
+  RP.drawSite = function (size, X, Y, zs) {
+    const s = artSprite('found.' + size) || miscSprite('fnd:' + size, size * TW + 20, size * TH + 20, size * TW / 2 + 10, size * TH / 2 + 10, x => drawFound(x, size), null);
+    blit(this.ctx, s, X, Y, zs);
   };
 
   RP.drawUnitE = function (e, X, Y, zs) {
@@ -2285,7 +2623,7 @@
     if (s.sc === zs) {
       const bx = Math.round(X + s.ox), by = Math.round(Yb + s.oy);
       ctx.drawImage(s.c, bx, by);
-      if (e.o === w.me && pl) this.addMine(s, bx, by, e._d, R.COLORS[pl.color] ? R.COLORS[pl.color].light : '#fff');
+      if (e.o === w.me && pl) this.addMine(e, s.c, 0, 0, s.cw, s.ch, bx, by, s.cw, s.ch, false, e._d, R.COLORS[pl.color] ? R.COLORS[pl.color].light : '#fff');
     } else blit(ctx, s, X, Yb, zs);
     this.recHit(e, s, X, Yb, zs);
     if (st === 'convert' || st === 'heal') {
@@ -2304,22 +2642,23 @@
       const siege = f.t === 'ram' || f.t === 'mangonel' || f.t === 'treb';
       if (siege) {
         ctx.globalAlpha = Math.max(0, Math.min(1, (f.t1 - this.t) / 3));
-        blit(ctx, miscSprite('rub:1', 100, 70, 50, 35, x => drawRubble(x, 1), null), X, Y, zs);
+        blit(ctx, artSprite('rubble.1') || miscSprite('rub:1', 100, 70, 50, 35, x => drawRubble(x, 1), null), X, Y, zs);
       } else {
         if (age < 12) {
           ctx.globalAlpha = age > 10 ? (12 - age) / 2 : 1;
           const col = ci >= 0 ? (R.COLORS[ci] || R.COLORS[0]) : R.COLORS[0];
-          blit(ctx, miscSprite('cp:' + f.t + ':' + ci, 90, 50, 50, 30, x => drawCorpse(x, f.t, col), null), X, Y, zs);
+          if (f.dr === undefined) f.dr = 1 + ((hash2(Math.round(f.x * 50), Math.round(f.y * 50)) * 5) | 0);
+          if (!this.drawBody(f.t, ci, 'x', f.dr, X, Y, zs)) blit(ctx, miscSprite('cp:' + f.t + ':' + ci, 90, 50, 50, 30, x => drawCorpse(x, f.t, col), null), X, Y, zs);
         }
         if (age > 10) {
           ctx.globalAlpha = Math.min(1, (age - 10) / 2) * Math.max(0, Math.min(1, (f.t1 - this.t) / 3));
-          blit(ctx, miscSprite('bones', 40, 20, 20, 12, drawBones, null), X, Y, zs);
+          blit(ctx, artSprite('bones.' + ((f.dr || 0) & 1)) || miscSprite('bones', 40, 20, 20, 12, drawBones, null), X, Y, zs);
         }
       }
     } else {
       const s = B[f.t] ? B[f.t].size : 1, farm = !!(B[f.t] && B[f.t].farm);
       ctx.globalAlpha = Math.max(0, Math.min(1, (f.t1 - this.t) / 3));
-      blit(ctx, miscSprite('rub:' + s + (farm ? 'f' : ''), s * TW + 40, s * TH + 40, s * TW / 2 + 20, s * TH / 2 + 20, x => drawRubble(x, s, farm), null), X, Y, zs);
+      blit(ctx, artSprite('rubble.' + (farm ? 10 : s)) || miscSprite('rub:' + s + (farm ? 'f' : ''), s * TW + 40, s * TH + 40, s * TW / 2 + 20, s * TH / 2 + 20, x => drawRubble(x, s, farm), null), X, Y, zs);
     }
     ctx.globalAlpha = 1;
   };
@@ -2611,23 +2950,20 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   };
 
-  // icône pour l'interface : sprite dédié (échelle 2, sans ombre portée), déjà recadré
-  const iconSpr = new Map();
-  R.iconCanvas = function (kind, type, ci, size) {
-    const c = mk(size * 2, size * 2), x = c.getContext('2d');
-    const k = kind + ':' + type + ':' + ci;
-    let s = iconSpr.get(k);
-    if (!s) {
-      let sp;
-      if (kind === 'u') sp = unitSpec(type, ci, '', { walk: -1, work: -1, back: false, flip: false });
-      else if (kind === 'b') sp = bldSpec(type, ci, B[type] && B[type].farm ? 3 : 0, true);
-      else sp = { w: 90, h: 110, ax: 40, ay: 92, fn: ctx => type === 'tree' ? drawTree(ctx, 0, 1, 1, false) : drawRes(ctx, type, 1, 1, ''), out: OUTB };
-      s = genSprite(sp.w, sp.h, sp.ax, sp.ay, sp.fn, 2, sp.out);
-      iconSpr.set(k, s);
-    }
+  // icône pour l'interface (toile relue ensuite par toDataURL : jamais confiée à la puce graphique) ; vector : dessin simple même si les images sont là
+  R.iconCanvas = function (kind, type, ci, size, vector) {
+    const a = vector || !AR.on ? null : AR.icon(kind + ':' + type, ci, size * 2);
+    if (a) return a;
+    const c = mk(size * 2, size * 2), x = c.getContext('2d', { willReadFrequently: true });
+    let sp;
+    if (kind === 'u') sp = unitSpec(type, ci, '', { walk: -1, work: -1, back: false, flip: false });
+    else if (kind === 'b') sp = bldSpec(type, ci, B[type] && B[type].farm ? 3 : 0, true);
+    else { const [t, from] = type.split('.'); sp = { w: 90, h: 110, ax: 40, ay: 92, fn: ctx => t === 'tree' ? drawTree(ctx, 0, 1, 1, false) : drawRes(ctx, t, 1, 1, from || ''), out: OUTB }; }
+    const s = genSprite(sp.w, sp.h, sp.ax, sp.ay, sp.fn, 2, sp.out, true);
     const S = size * 2 * 0.92;
     const sc = Math.min(S / s.cw, S / s.ch);
     const dw = s.cw * sc, dh = s.ch * sc;
+    x.imageSmoothingQuality = 'high';
     x.drawImage(s.c, 0, 0, s.cw, s.ch, (size * 2 - dw) / 2, (size * 2 - dh) / 2, dw, dh);
     return c;
   };
