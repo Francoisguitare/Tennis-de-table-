@@ -29,7 +29,7 @@ export class View {
 export const Sub = {
   q: [], cur: null, t: 0, names: ['', ''],
   say(lines) { for (const l of lines) this.q.push(l); }, clear() { this.q = []; this.cur = null; $('#sub').className = ''; },
-  tick(dt) { if (this.cur) { this.t -= dt; if (this.t < .5) $('#sub').className = ''; if (this.t <= 0) this.cur = null; return; } const l = this.q.shift(); if (!l) return; const t = tpl(l.t, this.names); this.cur = l; this.t = 1.7 + t.length * .058; $('#sub').innerHTML = l.w ? `<b>${esc(l.w)}</b> ${esc(t)}` : `<i>${esc(t)}</i>`; $('#sub').className = 'on'; if (l.v) A.play(l.v, { bus: 'vox', late: 1, v: l.w === undefined ? .9 : 1 }).then(p => { if (p && this.cur === l) this.t = Math.max(this.t, p.d + .7); }); },
+  tick(dt) { if (document.querySelector('.doc')) { $('#sub').className = ''; return; } if (this.cur && this.t > .5 && !$('#sub').className) $('#sub').className = 'on'; if (this.cur) { this.t -= dt; if (this.t < .5) $('#sub').className = ''; if (this.t <= 0) this.cur = null; return; } const l = this.q.shift(); if (!l) return; const t = tpl(l.t, this.names); this.cur = l; this.t = 1.7 + t.length * .058; $('#sub').innerHTML = l.w ? `<b>${esc(l.w)}</b> ${esc(t)}` : `<i>${esc(t)}</i>`; $('#sub').className = 'on'; if (l.v) A.play(l.v, { bus: 'vox', late: 1, v: l.w === undefined ? .9 : 1 }).then(p => { if (p && this.cur === l) this.t = Math.max(this.t, p.d + .7); }); },
 };
 export const tpl = (t, n) => (t || '').replace(/\{0\}/g, n[0]).replace(/\{1\}/g, n[1]);
 
