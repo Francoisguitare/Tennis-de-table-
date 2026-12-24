@@ -9,7 +9,9 @@ export function start() {
 }
 export const ready = () => !!ctx;
 export function setVol(v) { vol.m = v; if (master) master.gain.setTargetAtTime(v, ctx.currentTime, .05); }
-export function buf(n) { if (!ctx) return Promise.resolve(null); if (!bufs.has(n)) bufs.set(n, fetch(`snd/${n}.mp3`).then(r => r.ok ? r.arrayBuffer() : null).then(a => a && ctx.decodeAudioData(a)).catch(() => null)); return bufs.get(n); }
+// voix et bruitages arrivent en paquets (tools/paquets.mjs), les ambiances une par une
+const packs = {}; function raw(n) { if (n.startsWith('amb_')) return fetch(`snd/${n}.mp3`).then(r => r.ok ? r.arrayBuffer() : null); const k = /^a\d_/.test(n) ? n.slice(0, 2) : 'fx'; packs[k] ||= fetch(`snd/${k}.json`).then(r => r.ok ? r.json() : {}).catch(() => { delete packs[k]; return {}; }); return packs[k].then(p => p[n] ? Uint8Array.from(atob(p[n]), c => c.charCodeAt(0)).buffer : null); }
+export function buf(n) { if (!ctx) return Promise.resolve(null); if (!bufs.has(n)) bufs.set(n, raw(n).then(a => a && ctx.decodeAudioData(a)).catch(() => null)); return bufs.get(n); }
 export const preload = l => l.forEach(buf);
 export function listen(x, z, ry) { L = { x, z, ry }; }
 export async function play(n, o = {}) {

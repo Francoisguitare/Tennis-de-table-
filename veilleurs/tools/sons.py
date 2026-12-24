@@ -1,9 +1,9 @@
-"""Fabrique les bruitages et ambiances du jeu par synthèse (numpy + scipy + ffmpeg). Usage : python3 tools/sons.py [nom…]"""
+"""Fabrique les bruitages et ambiances du jeu par synthèse (numpy + scipy + ffmpeg). Usage : python3 tools/sons.py [nom…], puis node tools/paquets.mjs"""
 import sys, subprocess, os, zlib
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from scipy.signal import butter, sosfilt, fftconvolve
-SR = 44100; OUT = os.path.join(os.path.dirname(__file__), '..', 'snd'); R = np.random.default_rng(7)
+SR = 44100; OUT = os.path.join(os.path.dirname(__file__), 'sons'); R = np.random.default_rng(7)
 T = lambda d: np.arange(int(d * SR)) / SR
 noise = lambda d: R.standard_normal(int(d * SR))
 def bp(x, a, b, o=2): return sosfilt(butter(o, [a, b], 'band', fs=SR, output='sos'), x)

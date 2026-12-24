@@ -80,6 +80,6 @@ if (!isMainThread) {
     for (let it = 0; it < 2; it++) { const s2 = set.slice(); for (let y = 1; y < S - 1; y++) for (let x = 1; x < S - 1; x++) { const t = y * S + x; if (set[t]) continue; for (const q of [t - 1, t + 1, t - S, t + S]) if (set[q]) { img.copy(img, t * 3, q * 3, q * 3 + 3); s2[t] = 1; break; } } set.set(s2); }
     await sharp(img, { raw: { width: S, height: S, channels: 3 } }).webp({ quality: 92, smartSubsample: true }).toFile(path.join(root, 'lm', id + '.webp'));
     const hdr = Buffer.alloc(32); hdr.writeFloatLE(M, 0); hdr.writeUInt32LE(G.nv, 4); G.grid.forEach((v, i) => i < 3 ? hdr.writeFloatLE(v, 8 + i * 4) : hdr.writeUInt32LE(v, 8 + i * 4)); const vb = Buffer.alloc(G.nv * 3 + np * 3); for (let i = 0; i < G.nv * 3; i++) vb[i] = enc(F[G.nt * 3 + i] + amb[i % 3]); for (let i = 0; i < np * 3; i++) vb[G.nv * 3 + i] = enc(PE[i] + amb[i % 3]);
-    fs.writeFileSync(path.join(root, 'lm', id + '.bin'), Buffer.concat([hdr, vb])); console.log(id, 'direct', t2 - t1, 'ms, grossiers', nc, 'texels', G.nt, 'sommets', G.nv, 'tri', G.tri.v.length / 9, 'densité', G.B.density.toFixed(1), 'M', M.toFixed(2), ((Date.now() - t0) / 1000).toFixed(0) + 's');
+    fs.writeFileSync(path.join(root, 'lm', id + '.json'), JSON.stringify(Buffer.concat([hdr, vb]).toString('base64'))); console.log(id, 'direct', t2 - t1, 'ms, grossiers', nc, 'texels', G.nt, 'sommets', G.nv, 'tri', G.tri.v.length / 9, 'densité', G.B.density.toFixed(1), 'M', M.toFixed(2), ((Date.now() - t0) / 1000).toFixed(0) + 's');
   }
 }

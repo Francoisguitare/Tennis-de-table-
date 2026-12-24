@@ -58,7 +58,7 @@ export function ambAt(x, z, out) { if (!PG) return out.setRGB(.05, .05, .06); co
 
 export async function loadLevel(id, onp) {
   unload(); const lv = LEVELS[id], B = buildLevel(id); const G = new THREE.Group(); V = { id, lv, B, root: G, flames: [], shafts: [], fogs: [], waters: [] };
-  const used = [...new Set([...B.buckets.values()].map(b => b.mat))]; const [bin, lm] = await Promise.all([fetch(`lm/${id}.bin`).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null), loader.loadAsync(`lm/${id}.webp`).catch(() => null), texturesReady(used.concat('bois', 'fer', 'laiton', 'lin'))]); onp && onp(.7);
+  const used = [...new Set([...B.buckets.values()].map(b => b.mat))]; const [bin, lm] = await Promise.all([fetch(`lm/${id}.json`).then(r => r.ok ? r.json() : null).then(s => s && Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer).catch(() => null), loader.loadAsync(`lm/${id}.webp`).catch(() => null), texturesReady(used.concat('bois', 'fer', 'laiton', 'lin'))]); onp && onp(.7);
   let vb = null; PG = null;
   if (bin && lm) { const dv = new DataView(bin), nv = dv.getUint32(4, true); uni.lmK.value = dv.getFloat32(0, true); vb = new Uint8Array(bin, 32, nv * 3); PG = { g: [dv.getFloat32(8, true), dv.getFloat32(12, true), dv.getFloat32(16, true), dv.getUint32(20, true), dv.getUint32(24, true)], d: new Uint8Array(bin, 32 + nv * 3) }; lm.flipY = false; lm.generateMipmaps = false; lm.minFilter = lm.magFilter = THREE.LinearFilter; lm.colorSpace = THREE.NoColorSpace; uni.lmMap.value = lm; }
   else { console.warn('lumière absente', id); uni.lmK.value = .15; const t = new THREE.DataTexture(new Uint8Array([200, 200, 200, 255]), 1, 1); t.needsUpdate = true; uni.lmMap.value = t; }

@@ -28,4 +28,4 @@ ZQSD ou flèches : marcher. Souris : regarder. Clic : pouvoir. E : agir. H : ind
 - `js/logic.js` : règles et créatures. `js/net.js` : liaison. `js/render.js` : image. `js/ui.js` : énigmes à l'écran.
 - `node tools/test.mjs` : deux robots jouent chaque aventure en entier (`FIN=b`, `LENT=1`, `SOLO=1`, voir l'en-tête).
 - `node tools/bake.mjs a1-1 … --q=0.6` : recalcule la lumière d'un lieu, à relancer après tout changement de décor (`NODE_DEPS` : dossier contenant three, three-mesh-bvh et sharp).
-- `python3 tools/sons.py` : bruitages et ambiances. `tools/textures.py` : matières. Voix : ElevenLabs.
+- `python3 tools/sons.py` : bruitages et ambiances, puis `node tools/paquets.mjs` pour les regrouper. `tools/textures.py` : matières. Voix : ElevenLabs.
